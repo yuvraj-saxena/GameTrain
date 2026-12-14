@@ -21,14 +21,18 @@ def check_pawn(move, piece, game_board):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
+    targets=set()
     if(piece["rep"][1]=="W"):
+        if(game_board[y+1][x]==0):
+            targets.add((0,1))
         targets={(0,1)}
         if((0<=y+1<8 and 0<=x-1<8 and game_board[y+1][x-1]!=0 and game_board[y+1][x-1]["rep"][1]!=piece["rep"][1])):
             targets.add((-1,1))
         if((0<=y+1<8 and 0<=x+1<8 and game_board[y+1][x+1]!=0 and game_board[y+1][x+1]["rep"][1]!=piece["rep"][1])):
             targets.add((1,1))
     else:
-        targets={(0,-1)}
+        if(game_board[y-1][x]==0):
+            targets.add((0,-1))
         if((0<=y-1<8 and 0<=x-1<8 and game_board[y-1][x-1]!=0 and game_board[y-1][x-1]["rep"][1]!=piece["rep"][1])):
             targets.add((-1,-1))
         if((0<=y-1<8 and 0<=x+1<8 and game_board[y-1][x+1]!=0 and game_board[y-1][x+1]["rep"][1]!=piece["rep"][1])):
