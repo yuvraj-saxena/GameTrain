@@ -138,7 +138,7 @@ game_board=[
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 0, 0],
+    [PB1["rep"], PB2["rep"], PB3["rep"], PB4["rep"], PB5["rep"], PB6["rep"], PB7["rep"], PB8["rep"]],
     [RB1["rep"], KB1["rep"], BB1["rep"], QB["rep"], KGB["rep"], BB2["rep"], KB2["rep"], RB2["rep"]],
-    [PB1["rep"], PB2["rep"], PB3["rep"], PB4["rep"], PB5["rep"], PB6["rep"], PB7["rep"], PB8["rep"]]
 ]
 Turn=0 #NOTE: 0=WHITE, 1=BLACK
