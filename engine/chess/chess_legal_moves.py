@@ -1,4 +1,37 @@
-def check_target(choice,targets,move,game_board,piece):
+import sys 
+sys.path.append("GameTrain/engine/chess")
+import chess_ingame
+
+def check_penultimate(move,game_board,color):
+    a,b=move
+    checks={(-2,2),(-1,2),(0,2),(1,2),(2,2),
+            (-2,1),(-1,1),(0,1),(1,1),(2,1),
+            (-2,0),(-1,0),(0,0),(1,0),(2,0),
+            (-2,-1),(-1,-1),(0,-1),(1,-1),(2,-1),
+            (-2,-2),(-1,-2),(0,-2),(1,-2),(2,-2),}
+    for check in checks:
+        x,y=check
+        if(0<=a+x<8 and 0<=b+y<8 and game_board[b+y][a+x]!=0 and game_board[b+y][a+x]["rep"][1]!=color):
+            return True 
+    return False
+
+def check_place(game_pieces,move,game_board,color):
+    if(color=="W"):
+        l=17
+        u=32
+    else:
+        l=0
+        u=16
+    for i in range(l,u):
+        if(game_pieces[i]["rep"][0]!="K"):
+            flag,cap=check_move(move,game_pieces[i],game_board,True)
+        else:
+            flag=check_penultimate(move,game_board,color)
+        if(flag):
+            return False 
+    return True 
+
+def check_target(choice,targets,move,game_board,piece): #checks if move is in boundary+move is valid if capture is possible then returns capture piece too otherwise none
     a,b=move
     if choice in targets and a>=0 and a<8 and b>=0 and b<8:
         if(game_board[b][a]!=0 and game_board[b][a]["rep"][1]==piece["rep"][1]):
@@ -17,7 +50,7 @@ def check_knight(move, piece, game_board):
     targets={(1,2),(-1,2),(2,1),(2,-1),(-1,-2),(1,-2),(-2,1),(-2,-1)}
     return check_target(choice,targets,move,game_board,piece)
     
-def check_pawn(move, piece, game_board):
+def check_pawn(move, piece, game_board,f=False):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
@@ -25,10 +58,9 @@ def check_pawn(move, piece, game_board):
     if(piece["rep"][1]=="W"):
         if(game_board[y+1][x]==0):
             targets.add((0,1))
-        targets={(0,1)}
-        if((0<=y+1<8 and 0<=x-1<8 and game_board[y+1][x-1]!=0 and game_board[y+1][x-1]["rep"][1]!=piece["rep"][1])):
+        if((0<=y+1<8 and 0<=x-1<8 and game_board[y+1][x-1]!=0 and game_board[y+1][x-1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y+1<8 and 0<=x-1<8 and y+1==a and x-1==b)):
             targets.add((-1,1))
-        if((0<=y+1<8 and 0<=x+1<8 and game_board[y+1][x+1]!=0 and game_board[y+1][x+1]["rep"][1]!=piece["rep"][1])):
+        if((0<=y+1<8 and 0<=x+1<8 and game_board[y+1][x+1]!=0 and game_board[y+1][x+1]["rep"][1]!=piece["rep"][1])or (f and 0<=y+1<8 and 0<=x+1<8 and y+1==a and x+1==b)):
             targets.add((1,1))
     else:
         if(game_board[y-1][x]==0):
@@ -201,13 +233,18 @@ def check_king(move, piece, game_board):
     a,b=move
     choice=(a-x,b-y)
     targets={(0,1),(1,1),(1,0),(1,-1),(0,-1),(-1,-1),(-1,0),(-1,1)}
-    return check_target(choice,targets,move,game_board,piece)
+    flag1,capiece=check_target(choice,targets,move,game_board,piece)
+    flag2=check_place(chess_ingame.game_piece,move,game_board,piece["rep"][1])
+    if(flag1 and flag2):
+        return True,capiece 
+    else:
+        return False,None
 
-def check_move(move, piece, game_board):
+def check_move(move, piece, game_board,pawn_check=False):
     if(piece["rep"][0]=="N"):
         return check_knight(move,piece,game_board)
     elif(piece["rep"][0]=="P"):
-        return check_pawn(move,piece,game_board)
+        return check_pawn(move,piece,game_board,pawn_check)
     elif(piece["rep"][0]=="R"):
         return check_rook(move,piece,game_board)
     elif(piece["rep"][0]=="B"):
@@ -215,5 +252,6 @@ def check_move(move, piece, game_board):
     elif(piece["rep"][0]=="Q"):
         return check_queen(move,piece,game_board)
     elif(piece["rep"][0]=="K"):
-        return check_king(move,piece,game_board) 
+        return check_king(move,piece,game_board)
 
+#NOTE: threat detection on piece's move yet to be implemented 
