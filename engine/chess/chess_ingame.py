@@ -7,11 +7,11 @@ RB2={
     "rep": "RB2",
     "pos":(7,7),
 }
-KB1={
+NB1={
     "rep": "NB1",
     "pos":(1,7),
 }
-KB2={
+NB2={
     "rep": "NB2",
     "pos":(6,7),
 }
@@ -59,7 +59,7 @@ QB={
     "rep": "QB",
     "pos":(3,7),
 }
-KGB={
+KB={
     "rep": "KB",
     "pos":(4,7),
 }
@@ -73,11 +73,11 @@ RW2={
     "rep": "RW2",
     "pos":(7,0),
 }
-KW1={
+NW1={
     "rep": "NW1",
     "pos":(1,0),
 }
-KW2={
+NW2={
     "rep": "NW2",
     "pos":(6,0),
 }
@@ -125,20 +125,21 @@ QW={
     "rep": "QW",
     "pos":(3,0),
 }
-KGW={
+KW={
     "rep": "KW",
     "pos":(4,0),
 }
 
 
 game_board=[
-    [RW1["rep"], KW1["rep"], BW1["rep"], QW["rep"], KGW["rep"], BW2["rep"], KW2["rep"], RW2["rep"]]
-    [PW1["rep"], PW2["rep"], PW3["rep"], PW4["rep"], PW5["rep"], PW6["rep"], PW7["rep"], PW8["rep"]],
+    [RW1, NW1, BW1, QW, KW, BW2, NW2, RW2],
+    [PW1, PW2, PW3, PW4, PW5, PW6, PW7, PW8],
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 0, 0],
-    [PB1["rep"], PB2["rep"], PB3["rep"], PB4["rep"], PB5["rep"], PB6["rep"], PB7["rep"], PB8["rep"]],
-    [RB1["rep"], KB1["rep"], BB1["rep"], QB["rep"], KGB["rep"], BB2["rep"], KB2["rep"], RB2["rep"]],
+    [PB1, PB2, PB3, PB4, PB5, PB6, PB7, PB8],
+    [RB1, NB1, BB1, QB, KB, BB2, NB2, RB2],
 ]
 Turn=0 #NOTE: 0=WHITE, 1=BLACK
+game_piece=[RW1,NW1,BW1,RW2,NW2,BW2,QW,KW,PW1, PW2, PW3, PW4, PW5, PW6, PW7, PW8, RB1,NB1,BB1,RB2,NB2,BB2,QB,KB,PB1, PB2, PB3, PB4, PB5, PB6, PB7, PB8]
