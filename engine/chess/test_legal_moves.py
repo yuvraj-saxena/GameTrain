@@ -86,7 +86,16 @@ print("Destination:", ci.game_board[3][3])
 print("One step:", check_move((3, 2), ci.PW1, ci.game_board, False, False))
 print("Two steps:", check_move((3, 3), ci.PW1, ci.game_board, False, False))
 
+for row in ci.game_board:
+    row[:] = [0] * 8
 
+ci.RW1["pos"] = (3, 3)
+ci.PB1["pos"] = (3, 5)
+
+ci.game_board[3][3] = ci.RW1
+ci.game_board[5][3] = ci.PB1
+
+print("Rook captures enemy:", check_move((3, 5), ci.RW1, ci.game_board, False, False))
 
 # Restore original board and piece positions
 for y in range(8):
