@@ -84,6 +84,8 @@ def check_pawn(move, piece, game_board,f=False,recursion=True):
     if(piece["rep"][1]=="W"):
         if(game_board[y+1][x]==0):
             targets.add((0,1))
+            if y == 1 and game_board[y+2][x] == 0:
+                targets.add((0, 2))
         if((0<=y+1<8 and 0<=x-1<8 and game_board[y+1][x-1]!=0 and game_board[y+1][x-1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y+1<8 and 0<=x-1<8 and y+1==b and x-1==a)):
             targets.add((-1,1))
         if((0<=y+1<8 and 0<=x+1<8 and game_board[y+1][x+1]!=0 and game_board[y+1][x+1]["rep"][1]!=piece["rep"][1])or (f and 0<=y+1<8 and 0<=x+1<8 and y+1==b and x+1==a)):
@@ -91,6 +93,8 @@ def check_pawn(move, piece, game_board,f=False,recursion=True):
     else:
         if(game_board[y-1][x]==0):
             targets.add((0,-1))
+            if y == 6 and game_board[y-2][x] == 0:
+                targets.add((0, -2))
         if((0<=y-1<8 and 0<=x-1<8 and game_board[y-1][x-1]!=0 and game_board[y-1][x-1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y-1<8 and 0<=x-1<8 and y-1==b and x-1==a)):
             targets.add((-1,-1))
         if((0<=y-1<8 and 0<=x+1<8 and game_board[y-1][x+1]!=0 and game_board[y-1][x+1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y-1<8 and 0<=x+1<8 and y-1==b and x+1==a)):
