@@ -7,7 +7,9 @@ def pawn_check_king(move,piece,game_board):
     x,y=piece["pos"]
     a,b=move #piece's move
     col=piece["rep"][1]
-    if(col=="W"):
+    if(piece["rep"][0]=="K"):
+        king_pos=move
+    elif(col=="W"):
         king_pos=chess_ingame.KW["pos"]
     else:
         king_pos=chess_ingame.KB["pos"] #will be move to check_place
@@ -36,19 +38,22 @@ def check_penultimate(move,game_board,color): #checks any threat in 5x5 sq vicin
 
 def check_place(game_pieces,move,game_board,color): #check's if a king's move might pose any check/threat
     if(color=="W"):
-        l=17
+        l=16
         u=32
     else:
         l=0
         u=16
     for i in range(l,u):
+        x,y=game_pieces[i]["pos"]
+        if not (0<=x<8 and 0<=y<8):
+            continue
         if(game_pieces[i]["rep"][0]!="K"):
             flag,cap=check_move(move,game_pieces[i],game_board,True,False)
         else:
             flag=check_penultimate(move,game_board,color)
         if(flag):
             return False 
-    return True 
+    return True  
 
 def check_target(choice,targets,move,game_board,piece): #checks if move is in boundary+move is valid if capture is possible then returns capture piece too otherwise none
     a,b=move
@@ -283,7 +288,7 @@ def check_king(move, piece, game_board,recursion):
     targets={(0,1),(1,1),(1,0),(1,-1),(0,-1),(-1,-1),(-1,0),(-1,1)}
     flag1,capiece=check_target(choice,targets,move,game_board,piece)
     if(recursion):
-        flag2=check_place(chess_ingame.game_piece,move,game_board,piece["rep"][1])
+        flag2=pawn_check_king(move,piece,game_board)
         if(flag1 and flag2):
             return True,capiece 
         else:
@@ -307,3 +312,16 @@ def check_move(move, piece, game_board,pawn_check=False,recursion=True): #recurs
     elif(piece["rep"][0]=="K"):
         return check_king(move,piece,game_board,recursion)
 
+def make_move(move, piece, game_board):
+    flag,cap=check_move(move,piece,game_board)
+    if(flag):
+        x,y=piece["pos"]
+        a,b=move
+        game_board[y][x]=0
+        piece["pos"]=move
+        game_board[b][a]=piece
+        if(cap!=None):
+            cap["pos"]=(-1,-1)
+        return True,cap
+    else:
+        return False,None 
