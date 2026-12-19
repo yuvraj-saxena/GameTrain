@@ -1,297 +1,671 @@
 
+import traceback
+
 import chess_ingame as ci
-from chess_legal_moves import check_move, make_move
+from chess_legal_moves import check_move, make_move, check_place
 
 
-# ==========================================
-# SAVE ORIGINAL STATE
-# ==========================================
+# ============================================================
+# TEST SETUP
+# ============================================================
 
-original_board = [row[:] for row in ci.game_board]
-original_positions = {
-    p["rep"]: p["pos"] for p in ci.game_piece
-}
+PIECES = {piece["rep"]: piece for piece in ci.game_piece}
+
+passed = 0
+failed = 0
+failed_tests = []
 
 
-# ==========================================
-# TEST HELPERS
-# ==========================================
-
-def clear_board():
-    for row in ci.game_board:
-        row[:] = [0] * 8
+def reset_board(place_kings=True):
+    """Clear board and deactivate every registered piece."""
+    for y in range(8):
+        for x in range(8):
+            ci.game_board[y][x] = 0
 
     for piece in ci.game_piece:
         piece["pos"] = (-1, -1)
 
+    ci.Turn = 0
 
-# ==========================================
-# TEST 1: KNIGHT MOVEMENT
-# ==========================================
+    if place_kings:
+        put("KW", (0, 0))
+        put("KB", (7, 7))
 
-clear_board()
 
-ci.NW1["pos"] = (3, 3)
-ci.game_board[3][3] = ci.NW1
+def put(rep, pos):
+    """Place or safely relocate an existing registered piece."""
+    piece = PIECES[rep]
+    x, y = pos
 
-print("\n--- KNIGHT ---")
-print("Knight valid move:",
-      check_move((4, 5), ci.NW1, ci.game_board, False, False))
+    if not (0 <= x < 8 and 0 <= y < 8):
+        raise ValueError(f"Invalid square: {pos}")
 
-print("Knight invalid move:",
-      check_move((5, 5), ci.NW1, ci.game_board, False, False))
+    # Remove the piece from its previous square, if present.
+    old_x, old_y = piece["pos"]
 
+    if 0 <= old_x < 8 and 0 <= old_y < 8:
+        if ci.game_board[old_y][old_x] is piece:
+            ci.game_board[old_y][old_x] = 0
 
-# ==========================================
-# TEST 2: ROOK BLOCKED BY FRIENDLY PIECE
-# ==========================================
+    # Do not silently overwrite another piece.
+    if ci.game_board[y][x] != 0:
+        raise ValueError(
+            f"Square {pos} is occupied by "
+            f"{ci.game_board[y][x]['rep']}"
+        )
 
-clear_board()
+    piece["pos"] = pos
+    ci.game_board[y][x] = piece
+    return piece
 
-ci.RW1["pos"] = (3, 3)
-ci.PW1["pos"] = (3, 5)
 
-ci.game_board[3][3] = ci.RW1
-ci.game_board[5][3] = ci.PW1
+def result_is_valid(result):
+    """check_move returns (boolean, captured_piece)."""
+    if isinstance(result, tuple):
+        return result[0]
+    return bool(result)
 
-print("\n--- ROOK BLOCKING ---")
-print("Rook blocked by friendly piece:",
-      check_move((3, 6), ci.RW1, ci.game_board, False, False))
 
+def pseudo(move, rep):
+    """Test piece movement geometry without king-safety checks."""
+    return check_move(
+        move,
+        PIECES[rep],
+        ci.game_board,
+        False,
+        False
+    )
 
-# ==========================================
-# TEST 3: ROOK CAPTURE
-# ==========================================
 
-clear_board()
+def legal(move, rep):
+    """Test a complete move, including king safety."""
+    return check_move(
+        move,
+        PIECES[rep],
+        ci.game_board
+    )
 
-ci.RW1["pos"] = (3, 3)
-ci.PB1["pos"] = (3, 5)
 
-ci.game_board[3][3] = ci.RW1
-ci.game_board[5][3] = ci.PB1
+def expect_move(result, expected):
+    actual = result_is_valid(result)
 
-print("\n--- ROOK CAPTURE ---")
-print("Rook captures enemy:",
-      make_move((3, 5), ci.RW1, ci.game_board))
+    if actual != expected:
+        raise AssertionError(
+            f"Expected {expected}, got {actual}. Result: {result}"
+        )
 
-print("Captured pawn position:", ci.PB1["pos"])
-print("Rook new position:", ci.RW1["pos"])
-print("Destination contains rook:",
-      ci.game_board[5][3] is ci.RW1)
 
+def run_test(name, function):
+    global passed, failed
 
-# ==========================================
-# TEST 4: BISHOP MOVEMENT
-# ==========================================
+    try:
+        function()
+        passed += 1
+        print(f"[PASS] {name}")
 
-clear_board()
+    except Exception as error:
+        failed += 1
+        failed_tests.append(name)
 
-ci.BW1["pos"] = (2, 2)
-ci.game_board[2][2] = ci.BW1
+        print(f"\n[FAIL] {name}")
+        print(f"ERROR: {type(error).__name__}: {error}")
+        traceback.print_exc()
 
-print("\n--- BISHOP ---")
-print("Bishop valid diagonal:",
-      check_move((5, 5), ci.BW1, ci.game_board, False, False))
 
-print("Bishop invalid straight:",
-      check_move((2, 5), ci.BW1, ci.game_board, False, False))
+# ============================================================
+# KNIGHT TESTS
+# ============================================================
 
+def knight_valid():
+    reset_board(False)
+    put("NW1", (3, 3))
+    expect_move(pseudo((4, 5), "NW1"), True)
 
-# ==========================================
-# TEST 5: QUEEN MOVEMENT
-# ==========================================
 
-clear_board()
+def knight_invalid():
+    reset_board(False)
+    put("NW1", (3, 3))
+    expect_move(pseudo((4, 4), "NW1"), False)
 
-ci.QW["pos"] = (3, 3)
-ci.game_board[3][3] = ci.QW
 
-print("\n--- QUEEN ---")
-print("Queen horizontal:",
-      check_move((7, 3), ci.QW, ci.game_board, False, False))
+def knight_jumps_over_pieces():
+    reset_board(False)
+    put("NW1", (3, 3))
+    put("PW1", (3, 4))
+    expect_move(pseudo((4, 5), "NW1"), True)
 
-print("Queen diagonal:",
-      check_move((6, 6), ci.QW, ci.game_board, False, False))
 
+def knight_capture():
+    reset_board(False)
+    put("NW1", (3, 3))
+    put("PB1", (4, 5))
+    expect_move(pseudo((4, 5), "NW1"), True)
 
-# ==========================================
-# TEST 6: PAWN MOVEMENT
-# ==========================================
 
-clear_board()
+def knight_cannot_capture_friendly():
+    reset_board(False)
+    put("NW1", (3, 3))
+    put("PW1", (4, 5))
+    expect_move(pseudo((4, 5), "NW1"), False)
 
-ci.PW1["pos"] = (3, 1)
-ci.game_board[1][3] = ci.PW1
 
-print("\n--- PAWN ---")
-print("White pawn one step:",
-      check_move((3, 2), ci.PW1, ci.game_board, False, False))
+# ============================================================
+# ROOK TESTS
+# ============================================================
 
-print("White pawn two steps:",
-      check_move((3, 3), ci.PW1, ci.game_board, False, False))
+def rook_horizontal():
+    reset_board(False)
+    put("RW1", (0, 3))
+    expect_move(pseudo((7, 3), "RW1"), True)
 
-print("White pawn sideways:",
-      check_move((4, 1), ci.PW1, ci.game_board, False, False))
 
+def rook_vertical():
+    reset_board(False)
+    put("RW1", (3, 0))
+    expect_move(pseudo((3, 7), "RW1"), True)
 
-# ==========================================
-# TEST 7: PINNED ROOK
-# ==========================================
 
-clear_board()
+def rook_diagonal_invalid():
+    reset_board(False)
+    put("RW1", (0, 0))
+    expect_move(pseudo((3, 3), "RW1"), False)
 
-ci.KW["pos"] = (4, 0)
-ci.RW1["pos"] = (4, 1)
-ci.RB1["pos"] = (4, 7)
 
-ci.game_board[0][4] = ci.KW
-ci.game_board[1][4] = ci.RW1
-ci.game_board[7][4] = ci.RB1
+def rook_blocked_by_friendly():
+    reset_board(False)
+    put("RW1", (0, 0))
+    put("PW1", (0, 3))
+    expect_move(pseudo((0, 5), "RW1"), False)
 
-print("\n--- PINNED ROOK ---")
-print("Pinned rook moves sideways:",
-      check_move((5, 1), ci.RW1, ci.game_board))
 
-print("Pinned rook stays on file:",
-      check_move((4, 2), ci.RW1, ci.game_board))
+def rook_blocked_by_enemy():
+    reset_board(False)
+    put("RW1", (0, 0))
+    put("PB1", (0, 3))
+    expect_move(pseudo((0, 5), "RW1"), False)
 
 
-# ==========================================
-# TEST 8: MOVING PINNED ROOK EXPOSES KING
-# ==========================================
+def rook_captures_first_enemy():
+    reset_board(False)
+    put("RW1", (0, 0))
+    put("PB1", (0, 3))
+    put("PB2", (0, 5))
+    expect_move(pseudo((0, 3), "RW1"), True)
 
-clear_board()
 
-ci.KW["pos"] = (4, 0)
-ci.RW1["pos"] = (4, 1)
-ci.RB1["pos"] = (4, 7)
+# ============================================================
+# BISHOP TESTS
+# ============================================================
 
-ci.game_board[0][4] = ci.KW
-ci.game_board[1][4] = ci.RW1
-ci.game_board[7][4] = ci.RB1
+def bishop_diagonal():
+    reset_board(False)
+    put("BW1", (0, 0))
+    expect_move(pseudo((5, 5), "BW1"), True)
 
-print("\n--- KING EXPOSURE ---")
-print("King exposed:",
-      check_move((5, 1), ci.RW1, ci.game_board))
 
+def bishop_straight_invalid():
+    reset_board(False)
+    put("BW1", (0, 0))
+    expect_move(pseudo((0, 5), "BW1"), False)
 
-# ==========================================
-# TEST 9: KING MOVES INTO ROOK ATTACK
-# ==========================================
 
-clear_board()
+def bishop_blocked():
+    reset_board(False)
+    put("BW1", (0, 0))
+    put("PW1", (2, 2))
+    expect_move(pseudo((4, 4), "BW1"), False)
 
-ci.KW["pos"] = (4, 0)
-ci.KB["pos"] = (0, 7)
-ci.RB1["pos"] = (4, 7)
 
-ci.game_board[0][4] = ci.KW
-ci.game_board[7][0] = ci.KB
-ci.game_board[7][4] = ci.RB1
+def bishop_capture():
+    reset_board(False)
+    put("BW1", (0, 0))
+    put("PB1", (3, 3))
+    expect_move(pseudo((3, 3), "BW1"), True)
 
-print("\n--- KING SAFETY ---")
-print("King moves into rook attack:",
-      check_move((4, 1), ci.KW, ci.game_board))
 
+# ============================================================
+# QUEEN TESTS
+# ============================================================
 
-# ==========================================
-# TEST 10: KING CAPTURES UNDEFENDED PAWN
-# ==========================================
+def queen_horizontal():
+    reset_board(False)
+    put("QW", (3, 3))
+    expect_move(pseudo((7, 3), "QW"), True)
 
-clear_board()
 
-ci.KW["pos"] = (4, 3)
-ci.KB["pos"] = (0, 7)
-ci.PB1["pos"] = (5, 4)
+def queen_vertical():
+    reset_board(False)
+    put("QW", (3, 3))
+    expect_move(pseudo((3, 7), "QW"), True)
 
-ci.game_board[3][4] = ci.KW
-ci.game_board[7][0] = ci.KB
-ci.game_board[4][5] = ci.PB1
 
-print("\n--- KING CAPTURE ---")
-print("King captures undefended pawn:",
-      make_move((5, 4), ci.KW, ci.game_board))
+def queen_diagonal():
+    reset_board(False)
+    put("QW", (3, 3))
+    expect_move(pseudo((7, 7), "QW"), True)
 
-print("Captured pawn position:", ci.PB1["pos"])
 
+def queen_invalid():
+    reset_board(False)
+    put("QW", (3, 3))
+    expect_move(pseudo((5, 6), "QW"), False)
 
-# ==========================================
-# TEST 11: KING CANNOT CAPTURE DEFENDED PAWN
-# ==========================================
 
-clear_board()
+def queen_blocked():
+    reset_board(False)
+    put("QW", (0, 0))
+    put("PW1", (2, 2))
+    expect_move(pseudo((4, 4), "QW"), False)
 
-ci.KW["pos"] = (4, 3)
-ci.KB["pos"] = (0, 7)
-ci.PB1["pos"] = (5, 4)
-ci.RB1["pos"] = (5, 7)
 
-ci.game_board[3][4] = ci.KW
-ci.game_board[7][0] = ci.KB
-ci.game_board[4][5] = ci.PB1
-ci.game_board[7][5] = ci.RB1
+# ============================================================
+# PAWN TESTS
+# ============================================================
 
-print("\n--- DEFENDED KING CAPTURE ---")
-print("King captures defended pawn:",
-      check_move((5, 4), ci.KW, ci.game_board))
+def white_pawn_one_step():
+    reset_board(False)
+    put("PW1", (3, 1))
+    expect_move(pseudo((3, 2), "PW1"), True)
 
 
-# ==========================================
-# TEST 12: ROOK BLOCKS ROOK CHECK
-# ==========================================
+def white_pawn_two_steps():
+    reset_board(False)
+    put("PW1", (3, 1))
+    expect_move(pseudo((3, 3), "PW1"), True)
 
-clear_board()
 
-ci.KW["pos"] = (4, 0)
-ci.KB["pos"] = (0, 7)
-ci.RB1["pos"] = (4, 7)
-ci.RW1["pos"] = (0, 2)
+def white_pawn_cannot_double_after_start():
+    reset_board(False)
+    put("PW1", (3, 2))
+    expect_move(pseudo((3, 4), "PW1"), False)
 
-ci.game_board[0][4] = ci.KW
-ci.game_board[7][0] = ci.KB
-ci.game_board[7][4] = ci.RB1
-ci.game_board[2][0] = ci.RW1
 
-print("\n--- BLOCK CHECK ---")
-print("Rook blocks rook check:",
-      make_move((4, 2), ci.RW1, ci.game_board))
+def white_pawn_blocked():
+    reset_board(False)
+    put("PW1", (3, 1))
+    put("PB1", (3, 2))
+    expect_move(pseudo((3, 2), "PW1"), False)
 
 
-# ==========================================
-# TEST 13: ROOK CAPTURES CHECKING ROOK
-# ==========================================
+def white_pawn_capture():
+    reset_board(False)
+    put("PW1", (3, 3))
+    put("PB1", (4, 4))
+    expect_move(pseudo((4, 4), "PW1"), True)
 
-clear_board()
 
-ci.KW["pos"] = (4, 0)
-ci.KB["pos"] = (0, 7)
-ci.RB1["pos"] = (4, 7)
-ci.RW1["pos"] = (4, 5)
+def white_pawn_cannot_capture_forward():
+    reset_board(False)
+    put("PW1", (3, 3))
+    put("PB1", (3, 4))
+    expect_move(pseudo((3, 4), "PW1"), False)
 
-ci.game_board[0][4] = ci.KW
-ci.game_board[7][0] = ci.KB
-ci.game_board[7][4] = ci.RB1
-ci.game_board[5][4] = ci.RW1
 
-print("\n--- CAPTURE CHECKER ---")
-print("Rook captures checking rook:",
-      make_move((4, 7), ci.RW1, ci.game_board))
+def white_pawn_attacks_empty_diagonal():
+    reset_board(False)
+    put("PW1", (3, 3))
+    expect_move(pseudo((4, 4), "PW1"), False)
 
-print("Captured rook position:", ci.RB1["pos"])
-print("White rook new position:", ci.RW1["pos"])
-print("Destination contains white rook:",
-      ci.game_board[7][4] is ci.RW1)
 
+def black_pawn_one_step():
+    reset_board(False)
+    put("PB1", (3, 6))
+    expect_move(pseudo((3, 5), "PB1"), True)
 
-# ==========================================
-# RESTORE ORIGINAL STATE
-# ==========================================
 
-for y in range(8):
-    ci.game_board[y][:] = original_board[y]
+def black_pawn_two_steps():
+    reset_board(False)
+    put("PB1", (3, 6))
+    expect_move(pseudo((3, 4), "PB1"), True)
 
-for piece in ci.game_piece:
-    piece["pos"] = original_positions[piece["rep"]]
 
-print("\nAll test scenarios completed. Original board restored.")
+def black_pawn_capture():
+    reset_board(False)
+    put("PB1", (3, 4))
+    put("PW1", (4, 3))
+    expect_move(pseudo((4, 3), "PB1"), True)
+
+
+def pawn_at_final_rank_does_not_crash():
+    reset_board(False)
+
+    put("PW1", (3, 7))
+    expect_move(pseudo((3, 8), "PW1"), False)
+
+    reset_board(False)
+
+    put("PB1", (3, 0))
+    expect_move(pseudo((3, -1), "PB1"), False)
+
+
+# ============================================================
+# KING TESTS
+# ============================================================
+
+def king_one_square():
+    reset_board()
+    expect_move(pseudo((1, 0), "KW"), True)
+
+
+def king_two_squares_invalid():
+    reset_board()
+    expect_move(pseudo((2, 0), "KW"), False)
+
+
+def king_cannot_capture_friendly():
+    reset_board()
+    put("PW1", (1, 0))
+    expect_move(pseudo((1, 0), "KW"), False)
+
+
+def king_cannot_move_into_rook_attack():
+    reset_board()
+    put("KW", (4, 0))
+    put("RB1", (4, 7))
+
+    expect_move(legal((4, 1), "KW"), False)
+
+
+def king_captures_undefended_piece():
+    reset_board()
+    put("KW", (4, 4))
+    put("PB1", (5, 5))
+
+    expect_move(legal((5, 5), "KW"), True)
+
+
+def king_cannot_capture_defended_piece():
+    reset_board()
+    put("KW", (4, 4))
+    put("PB1", (5, 5))
+    put("RB1", (5, 7))
+
+    expect_move(legal((5, 5), "KW"), False)
+
+
+# ============================================================
+# CHECK AND PIN TESTS
+# ============================================================
+
+def pinned_rook_cannot_leave_file():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RW1", (4, 1))
+    put("RB1", (4, 7))
+
+    expect_move(legal((3, 1), "RW1"), False)
+
+
+def pinned_rook_can_stay_on_file():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RW1", (4, 1))
+    put("RB1", (4, 7))
+
+    expect_move(legal((4, 2), "RW1"), True)
+
+
+def rook_blocks_check():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RB1", (4, 7))
+    put("RW1", (0, 1))
+
+    expect_move(legal((4, 1), "RW1"), True)
+
+
+def rook_captures_checking_rook():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RB1", (4, 7))
+    put("RW1", (4, 5))
+
+    expect_move(legal((4, 7), "RW1"), True)
+
+
+def discovered_attack_rejected():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RW1", (4, 1))
+    put("RB1", (4, 7))
+
+    expect_move(legal((3, 1), "RW1"), False)
+
+
+# ============================================================
+# BOARD STATE AND SIMULATION TESTS
+# ============================================================
+
+def successful_capture_updates_state():
+    reset_board(False)
+
+    put("KW", (7, 0))
+    put("KB", (7, 7))
+    put("RW1", (0, 0))
+    put("PB1", (0, 3))
+
+    moved, captured = make_move(
+        (0, 3),
+        PIECES["RW1"],
+        ci.game_board
+    )
+
+    assert moved is True
+    assert captured is PIECES["PB1"]
+    assert PIECES["RW1"]["pos"] == (0, 3)
+    assert PIECES["PB1"]["pos"] == (-1, -1)
+    assert ci.game_board[3][0] is PIECES["RW1"]
+
+
+def invalid_move_leaves_state_unchanged():
+    reset_board(False)
+
+    put("KW", (7, 0))
+    put("KB", (7, 7))
+    put("RW1", (0, 0))
+
+    before_pos = PIECES["RW1"]["pos"]
+    before_board = [row[:] for row in ci.game_board]
+
+    moved, captured = make_move(
+        (1, 1),
+        PIECES["RW1"],
+        ci.game_board
+    )
+
+    assert moved is False
+    assert captured is None
+    assert PIECES["RW1"]["pos"] == before_pos
+    assert ci.game_board == before_board
+
+
+def simulation_restores_board_after_capture_check():
+    reset_board()
+
+    put("KW", (4, 0))
+    put("KB", (7, 7))
+    put("RW1", (0, 0))
+    put("PB1", (0, 3))
+
+    before_board = [row[:] for row in ci.game_board]
+    before_positions = {
+        p["rep"]: p["pos"] for p in ci.game_piece
+    }
+
+    legal((0, 3), "RW1")
+
+    assert ci.game_board == before_board
+
+    after_positions = {
+        p["rep"]: p["pos"] for p in ci.game_piece
+    }
+
+    assert before_positions == after_positions
+
+
+# ============================================================
+# CHECK DETECTION TESTS
+# ============================================================
+
+def enemy_rook_attacks_square():
+    reset_board()
+
+    put("KW", (0, 0))
+    put("KB", (7, 7))
+    put("RB1", (4, 7))
+
+    assert check_place(
+        ci.game_piece,
+        (4, 3),
+        ci.game_board,
+        "W"
+    ) is False
+
+
+def enemy_knight_attacks_square():
+    reset_board()
+
+    put("KW", (0, 0))
+    put("KB", (7, 7))
+    put("NB1", (3, 6))
+
+    assert check_place(
+        ci.game_piece,
+        (4, 4),
+        ci.game_board,
+        "W"
+    ) is False
+
+
+def enemy_pawn_attacks_square():
+    reset_board()
+
+    put("KW", (0, 0))
+    put("KB", (7, 7))
+    put("PB1", (3, 5))
+
+    assert check_place(
+        ci.game_piece,
+        (4, 4),
+        ci.game_board,
+        "W"
+    ) is False
+
+
+def distant_enemy_piece_not_mistaken_for_king_attack():
+    reset_board()
+
+    put("KW", (0, 0))
+    put("KB", (7, 7))
+    put("RB1", (6, 5))
+
+    assert check_place(
+        ci.game_piece,
+        (4, 4),
+        ci.game_board,
+        "W"
+    ) is True
+
+
+# ============================================================
+# RUN ALL TESTS
+# ============================================================
+
+print("\n========== CHESS ENGINE TEST SUITE ==========\n")
+
+tests = [
+    # Knight
+    ("Knight valid move", knight_valid),
+    ("Knight invalid move", knight_invalid),
+    ("Knight jumps over pieces", knight_jumps_over_pieces),
+    ("Knight capture", knight_capture),
+    ("Knight cannot capture friendly", knight_cannot_capture_friendly),
+
+    # Rook
+    ("Rook horizontal", rook_horizontal),
+    ("Rook vertical", rook_vertical),
+    ("Rook diagonal invalid", rook_diagonal_invalid),
+    ("Rook blocked by friendly", rook_blocked_by_friendly),
+    ("Rook blocked by enemy", rook_blocked_by_enemy),
+    ("Rook captures first enemy", rook_captures_first_enemy),
+
+    # Bishop
+    ("Bishop diagonal", bishop_diagonal),
+    ("Bishop straight invalid", bishop_straight_invalid),
+    ("Bishop blocked", bishop_blocked),
+    ("Bishop capture", bishop_capture),
+
+    # Queen
+    ("Queen horizontal", queen_horizontal),
+    ("Queen vertical", queen_vertical),
+    ("Queen diagonal", queen_diagonal),
+    ("Queen invalid move", queen_invalid),
+    ("Queen blocked", queen_blocked),
+
+    # Pawns
+    ("White pawn one step", white_pawn_one_step),
+    ("White pawn two steps", white_pawn_two_steps),
+    ("White pawn cannot double after start", white_pawn_cannot_double_after_start),
+    ("White pawn blocked", white_pawn_blocked),
+    ("White pawn capture", white_pawn_capture),
+    ("White pawn cannot capture forward", white_pawn_cannot_capture_forward),
+    ("White pawn attacks empty diagonal", white_pawn_attacks_empty_diagonal),
+    ("Black pawn one step", black_pawn_one_step),
+    ("Black pawn two steps", black_pawn_two_steps),
+    ("Black pawn capture", black_pawn_capture),
+    ("Pawn at final rank", pawn_at_final_rank_does_not_crash),
+
+    # King
+    ("King one square", king_one_square),
+    ("King two squares invalid", king_two_squares_invalid),
+    ("King cannot capture friendly", king_cannot_capture_friendly),
+    ("King cannot move into rook attack", king_cannot_move_into_rook_attack),
+    ("King captures undefended piece", king_captures_undefended_piece),
+    ("King cannot capture defended piece", king_cannot_capture_defended_piece),
+
+    # Pins and check
+    ("Pinned rook cannot leave file", pinned_rook_cannot_leave_file),
+    ("Pinned rook can stay on file", pinned_rook_can_stay_on_file),
+    ("Rook blocks check", rook_blocks_check),
+    ("Rook captures checking rook", rook_captures_checking_rook),
+    ("Discovered attack rejected", discovered_attack_rejected),
+
+    # State
+    ("Successful capture updates state", successful_capture_updates_state),
+    ("Invalid move leaves state unchanged", invalid_move_leaves_state_unchanged),
+    ("Simulation restores board", simulation_restores_board_after_capture_check),
+
+    # Attack detection
+    ("Enemy rook attack detection", enemy_rook_attacks_square),
+    ("Enemy knight attack detection", enemy_knight_attacks_square),
+    ("Enemy pawn attack detection", enemy_pawn_attacks_square),
+    ("Distant enemy piece not mistaken for king attack",
+     distant_enemy_piece_not_mistaken_for_king_attack),
+]
+
+for name, function in tests:
+    run_test(name, function)
+
+
+print("\n=============================================")
+print(f"TOTAL:  {passed + failed}")
+print(f"PASSED: {passed}")
+print(f"FAILED: {failed}")
+print("=============================================")
+
+if failed_tests:
+    print("\nFAILED TESTS:")
+    for name in failed_tests:
+        print(f" - {name}")
+else:
+    print("\nALL TESTS PASSED!")

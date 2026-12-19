@@ -17,10 +17,14 @@ def pawn_check_king(move,piece,game_board):
     game_board[y][x]=0 #temporarily move the piece to intended place
     atb_a=game_board[b][a]
     game_board[b][a]=piece
+    if(atb_a!=0):
+        atb_a["pos"]=(-1,-1) #temporarily remove the piece to check for king's safety
     flag=check_place(chess_ingame.game_piece,king_pos,game_board,col)
     piece["pos"]=(x,y)
     game_board[y][x]=piece
     game_board[b][a]=atb_a #restore original positions
+    if(atb_a!=0):
+        atb_a["pos"]=(a,b)
     return flag 
 
 def check_penultimate(move,game_board,color): #checks any threat in 5x5 sq vicinity of king's move
