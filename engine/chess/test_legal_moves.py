@@ -1,19 +1,37 @@
-"""Regression tests for the current chess_legal_moves.py implementation.
+"""End-to-end test suite for chess_legal_moves.py
 
-Place this file in the same directory as chess_ingame.py and
-chess_legal_moves.py, then run:
-    python test_legal_moves_revised.py
+Put this file next to chess_ingame.py and chess_legal_moves.py, then run:
 
-Piece geometry tests call check_move(..., pawn_check=False, recursion=False)
-so they test movement rules independently from king-safety validation.
-Full legal-move tests use the normal recursive path.
+    pip install chess            # optional, but enables the differential tests
+    python test_engine_e2e.py                 # everything
+    python test_engine_e2e.py -k bishop       # only tests whose name contains "bishop"
+    python test_engine_e2e.py -v              # show tracebacks
+    python test_engine_e2e.py --depth 4 --games 200 --seed 7
+
+Layers (cheapest/most-specific first, so failures point at the real cause):
+
+  1. LAYOUT     board / piece-list invariants the engine silently relies on
+  2. GEOMETRY   how each piece moves, with king-safety switched off
+  3. SAFETY     king safety, pins, checks, king adjacency (hand-computed answers)
+  4. STATE      validation must never leave the board modified, even on errors
+  5. MAKE_MOVE  captures, illegal moves, state updates
+  6. ORACLE     differential tests against python-chess:
+                  - FEN corpus (checkmate, stalemate, pins, double check, ...)
+                  - walk of the whole move tree to a given depth (+ perft count)
+                  - random playouts
+  7. GAPS       features the engine does not implement yet (castling, en passant,
+                promotion). Reported as GAP, they never fail the run.
+
+Coordinates: (x, y) with x = file (a=0 .. h=7), y = rank-1 (rank 1 = 0), so white
+starts at y = 0/1. Board is game_board[y][x].
 """
 
+import argparse
+import random
 import sys
 import traceback
 from pathlib import Path
 
-# Make imports work when this test file is placed beside the engine files.
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -21,437 +39,1077 @@ if str(HERE) not in sys.path:
 import chess_ingame as ci
 import chess_legal_moves as lm
 
-PIECES = {piece["rep"]: piece for piece in ci.game_piece}
+try:
+    import chess  # python-chess, used only as an oracle
+except ImportError:  # pragma: no cover
+    chess = None
 
-passed = 0
-failed = 0
-failed_tests = []
+# --------------------------------------------------------------------------
+# Test infrastructure
+# --------------------------------------------------------------------------
 
-
-def put(rep, pos):
-    """Move a known piece to pos; refuse to overwrite another piece."""
-    piece = PIECES[rep]
-    old_x, old_y = piece["pos"]
-
-    if 0 <= old_x < 8 and 0 <= old_y < 8:
-        if ci.game_board[old_y][old_x] is piece:
-            ci.game_board[old_y][old_x] = 0
-
-    x, y = pos
-    if not (0 <= x < 8 and 0 <= y < 8):
-        raise AssertionError(f"Invalid test square: {pos}")
-
-    occupant = ci.game_board[y][x]
-    if occupant != 0 and occupant is not piece:
-        raise AssertionError(
-            f"Cannot put {rep} at {pos}: occupied by {occupant['rep']}"
-        )
-
-    piece["pos"] = pos
-    ci.game_board[y][x] = piece
-    return piece
+TESTS = []  # (name, kind, fn)   kind: "core" | "oracle" | "gap"
 
 
-def reset_board():
-    """Clear the board and place both kings on safe, non-conflicting squares."""
+class Skip(Exception):
+    pass
+
+
+class EngineCrash(Exception):
+    """Engine raised while we were enumerating moves."""
+
+
+def case(name, kind="core"):
+    def deco(fn):
+        TESTS.append((name, kind, fn))
+        return fn
+    return deco
+
+
+def need_oracle():
+    if chess is None:
+        raise Skip("python-chess not installed (pip install chess)")
+
+
+FILES = "abcdefgh"
+
+
+def sq(x, y):
+    return f"{FILES[x]}{y + 1}"
+
+
+def parse_sq(s):
+    return FILES.index(s[0]), int(s[1]) - 1
+
+
+def mv(text):
+    """'e2e4 g1f3' -> {((4,1),(4,3)), ((6,0),(5,2))}"""
+    return {(parse_sq(t[:2]), parse_sq(t[2:4])) for t in text.split()}
+
+
+def fmt(moves):
+    return " ".join(sorted(sq(*a) + sq(*b) for a, b in moves)) or "(none)"
+
+
+def fmt_sqs(squares):
+    return " ".join(sorted(sq(*s) for s in squares)) or "(none)"
+
+
+# --------------------------------------------------------------------------
+# Engine-state helpers
+# --------------------------------------------------------------------------
+
+PIECES = {p["rep"]: p for p in ci.game_piece}
+INITIAL = {p["rep"]: tuple(p["pos"]) for p in ci.game_piece}
+
+
+def in_bounds(pos):
+    return 0 <= pos[0] < 8 and 0 <= pos[1] < 8
+
+
+def clear():
     for row in ci.game_board:
         for x in range(8):
             row[x] = 0
-
-    for piece in ci.game_piece:
-        piece["pos"] = (-1, -1)
-
-    if hasattr(ci, "Turn"):
-        ci.Turn = 0
-
-    # Deliberately avoid (0,0), so rook/bishop test setup cannot collide
-    # with the default white king square. Tests may relocate either king.
-    put("KW", (4, 0))
-    put("KB", (0, 7))
+    for p in ci.game_piece:
+        p["pos"] = (-1, -1)
 
 
-def pseudo(move, rep):
-    """Test piece movement only; do not run king-safety recursion."""
-    return lm.check_move(move, PIECES[rep], ci.game_board, False, False)
+def put(rep, pos):
+    piece = PIECES[rep]
+    if not in_bounds(pos):
+        raise AssertionError(f"bad square {pos}")
+    occ = ci.game_board[pos[1]][pos[0]]
+    if occ != 0 and occ is not piece:
+        raise AssertionError(f"{rep} -> {sq(*pos)} occupied by {occ['rep']}")
+    piece["pos"] = pos
+    ci.game_board[pos[1]][pos[0]] = piece
+    return piece
 
 
-def legal(move, rep):
-    """Test the complete move path, including pawn_check_king/check_place."""
-    return lm.check_move(move, PIECES[rep], ci.game_board)
+def restore(positions):
+    clear()
+    for rep, pos in positions.items():
+        if in_bounds(pos):
+            put(rep, pos)
 
 
-def expect(result, wanted):
-    actual = result[0] if isinstance(result, tuple) else bool(result)
-    assert actual == wanted, (
-        f"expected {wanted}, got {actual}; result={result}"
+def rep_at(square):
+    c = ci.game_board[parse_sq(square)[1]][parse_sq(square)[0]]
+    assert c != 0, f"nothing on {square}"
+    return c["rep"]
+
+
+def play(frm, to):
+    """Play a move through make_move using whichever piece stands on `frm`."""
+    x, y = parse_sq(frm)
+    piece = ci.game_board[y][x]
+    assert piece != 0, f"nothing on {frm}"
+    return lm.make_move(parse_sq(to), piece, ci.game_board)
+
+
+def positions():
+    return {p["rep"]: tuple(p["pos"]) for p in ci.game_piece}
+
+
+def full_state():
+    board = tuple(
+        tuple(c["rep"] if c != 0 else 0 for c in row) for row in ci.game_board
     )
+    return board, tuple(sorted(positions().items()))
 
 
-def snapshot():
-    return (
-        [row[:] for row in ci.game_board],
-        {piece["rep"]: piece["pos"] for piece in ci.game_piece},
-    )
+class FenError(Exception):
+    pass
 
 
-def assert_snapshot(before):
-    board_before, positions_before = before
+def load_fen(fen):
+    """Load a FEN placement into the engine. Returns the side to move ('w'/'b').
+
+    Pieces are taken from the engine's own piece list in order, so FENs with
+    more pieces of a kind than the engine has (e.g. promoted queens) fail.
+    """
+    parts = fen.split()
+    rows = parts[0].split("/")
+    if len(rows) != 8:
+        raise FenError(f"bad FEN: {fen}")
+    pools = {}
+    for rep in sorted(PIECES):
+        pools.setdefault((rep[0], rep[1]), []).append(rep)
+    clear()
+    for r, row in enumerate(rows):
+        y, x = 7 - r, 0
+        for ch in row:
+            if ch.isdigit():
+                x += int(ch)
+                continue
+            key = (ch.upper(), "W" if ch.isupper() else "B")
+            if not pools.get(key):
+                raise FenError(f"engine has no spare piece for {ch!r} in {fen}")
+            put(pools[key].pop(0), (x, y))
+            x += 1
+    return parts[1] if len(parts) > 1 else "w"
+
+
+def placement_fen():
+    rows = []
+    for y in range(7, -1, -1):
+        out, empty = "", 0
+        for x in range(8):
+            c = ci.game_board[y][x]
+            if c == 0:
+                empty += 1
+                continue
+            if empty:
+                out += str(empty)
+                empty = 0
+            out += c["rep"][0] if c["rep"][1] == "W" else c["rep"][0].lower()
+        rows.append(out + (str(empty) if empty else ""))
+    return "/".join(rows)
+
+
+def invariant_problems():
+    """Cross-check game_board against the pieces' own 'pos' fields."""
+    problems = []
+    seen = {}
+    for p in ci.game_piece:
+        pos = tuple(p["pos"])
+        if in_bounds(pos):
+            if ci.game_board[pos[1]][pos[0]] is not p:
+                problems.append(f"{p['rep']} claims {sq(*pos)} but board disagrees")
+            if pos in seen:
+                problems.append(f"{p['rep']} and {seen[pos]} both at {sq(*pos)}")
+            seen[pos] = p["rep"]
+        elif pos != (-1, -1):
+            problems.append(f"{p['rep']} has weird off-board pos {pos}")
     for y in range(8):
         for x in range(8):
-            assert ci.game_board[y][x] is board_before[y][x], (
-                f"board cell {(x, y)} changed during validation"
-            )
-    positions_now = {piece["rep"]: piece["pos"] for piece in ci.game_piece}
-    assert positions_now == positions_before, (
-        "one or more piece positions changed during validation"
+            c = ci.game_board[y][x]
+            if c != 0 and tuple(c["pos"]) != (x, y):
+                problems.append(
+                    f"board has {c['rep']} at {sq(x, y)} but its pos is {c['pos']}"
+                )
+    return problems
+
+
+# --------------------------------------------------------------------------
+# Engine move enumeration
+# --------------------------------------------------------------------------
+
+def pseudo_targets(rep):
+    """Squares reachable by one piece ignoring king safety (recursion=False)."""
+    piece = PIECES[rep]
+    out = set()
+    for a in range(8):
+        for b in range(8):
+            if (a, b) == tuple(piece["pos"]):
+                continue
+            flag, _ = lm.check_move((a, b), piece, ci.game_board, False, False)
+            if flag:
+                out.add((a, b))
+    return out
+
+
+def _enumerate(color):
+    out = set()
+    for piece in ci.game_piece:
+        if piece["rep"][1] != color:
+            continue
+        x, y = piece["pos"]
+        if not in_bounds((x, y)):
+            continue
+        for a in range(8):
+            for b in range(8):
+                if (a, b) == (x, y):
+                    continue
+                flag, _ = lm.check_move((a, b), piece, ci.game_board)
+                if flag:
+                    out.add(((x, y), (a, b)))
+    return out
+
+
+def engine_moves(color):
+    """All fully-legal moves for `color` ('W'/'B'), as per the engine.
+
+    If the engine raises, the board is restored and EngineCrash is raised,
+    noting whether the engine had left the board corrupted.
+    """
+    before = full_state()
+    try:
+        return _enumerate(color)
+    except Exception as exc:  # noqa: BLE001
+        corrupted = full_state() != before
+        restore(dict(before[1]))
+        note = " (and left the board CORRUPTED)" if corrupted else ""
+        raise EngineCrash(f"{type(exc).__name__}: {exc}{note}") from exc
+
+
+def assert_moves(fen, expected_text, why=""):
+    side = load_fen(fen)
+    got = engine_moves("W" if side == "w" else "B")
+    want = mv(expected_text) if expected_text.strip() else set()
+    if got != want:
+        raise AssertionError(
+            f"{why}\n    FEN:      {fen}"
+            f"\n    expected: {fmt(want)}"
+            f"\n    got:      {fmt(got)}"
+            f"\n    missing:  {fmt(want - got)}"
+            f"\n    extra:    {fmt(got - want)}"
+        )
+
+
+# --------------------------------------------------------------------------
+# Oracle helpers (python-chess)
+# --------------------------------------------------------------------------
+
+def oracle_moves(board):
+    """(moves, n_special). Castling / en passant are excluded (engine gap);
+    promotions are collapsed to (from, to)."""
+    out, special = set(), 0
+    for m in board.legal_moves:
+        if board.is_castling(m) or board.is_en_passant(m):
+            special += 1
+            continue
+        out.add((
+            (chess.square_file(m.from_square), chess.square_rank(m.from_square)),
+            (chess.square_file(m.to_square), chess.square_rank(m.to_square)),
+        ))
+    return out, special
+
+
+def playable_moves(board):
+    return [
+        m for m in board.legal_moves
+        if not board.is_castling(m) and not board.is_en_passant(m)
+        and m.promotion is None
+    ]
+
+
+def describe_diff(board, eng, ora):
+    return (
+        f"FEN: {board.fen()}\n"
+        f"      line: {' '.join(m.uci() for m in board.move_stack) or '(start)'}\n"
+        f"      engine only (illegal moves accepted): {fmt(eng - ora)}\n"
+        f"      oracle only (legal moves rejected):   {fmt(ora - eng)}"
     )
 
 
-def test(name, fn):
-    global passed, failed
+def compare_position(board, problems, limit):
+    """Compare legal-move sets for the side to move. Returns True if equal."""
+    color = "W" if board.turn else "B"
+    ora, _ = oracle_moves(board)
     try:
-        fn()
-        passed += 1
-        print(f"[PASS] {name}")
-    except Exception as exc:
-        failed += 1
-        failed_tests.append(name)
-        print(f"[FAIL] {name}: {type(exc).__name__}: {exc}")
-        traceback.print_exc()
+        eng = engine_moves(color)
+    except EngineCrash as exc:
+        problems.append(f"CRASH {exc}\n      FEN: {board.fen()}")
+        return False
+    if eng != ora:
+        problems.append(describe_diff(board, eng, ora))
+        return False
+    return True
 
 
-# ---------------------------------------------------------------------------
-# Piece movement geometry (recursion=False)
-# ---------------------------------------------------------------------------
-
-def knight_movement_geometry():
-    reset_board()
-    put("NW1", (3, 3))
-    expect(pseudo((4, 5), "NW1"), True)
-    expect(pseudo((5, 5), "NW1"), False)
-
-
-def knight_jumps_and_captures():
-    reset_board()
-    put("NW1", (3, 3))
-    put("PW1", (3, 4))       # occupied square does not block a knight
-    put("PB1", (4, 5))       # enemy piece can be captured
-    expect(pseudo((4, 5), "NW1"), True)
-
-
-def knight_cannot_capture_friendly():
-    reset_board()
-    put("NW1", (3, 3))
-    put("PW1", (4, 5))
-    expect(pseudo((4, 5), "NW1"), False)
-
-
-def rook_movement_and_blocking():
-    reset_board()
-    put("RW1", (0, 0))
-    expect(pseudo((0, 6), "RW1"), True)
-    put("PW1", (0, 3))
-    expect(pseudo((0, 2), "RW1"), True)
-    expect(pseudo((0, 5), "RW1"), False)
-    expect(pseudo((3, 3), "RW1"), False)
-
-
-def rook_captures_first_enemy_only():
-    reset_board()
-    put("RW1", (0, 0))
-    put("PB1", (0, 3))
-    put("PB2", (0, 5))
-    expect(pseudo((0, 3), "RW1"), True)
-    expect(pseudo((0, 5), "RW1"), False)
-
-
-def bishop_movement_and_blocking():
-    reset_board()
-    put("BW1", (0, 0))
-    expect(pseudo((5, 5), "BW1"), True)
-    expect(pseudo((0, 5), "BW1"), False)
-    put("PW1", (2, 2))
-    expect(pseudo((4, 4), "BW1"), False)
-
-
-def queen_movement():
-    reset_board()
-    put("QW", (3, 3))
-    expect(pseudo((7, 3), "QW"), True)
-    expect(pseudo((3, 7), "QW"), True)
-    expect(pseudo((7, 7), "QW"), True)
-    expect(pseudo((5, 6), "QW"), False)
-
-
-def white_pawn_movement_and_capture():
-    reset_board()
-    put("PW1", (3, 1))
-    expect(pseudo((3, 2), "PW1"), True)
-    expect(pseudo((3, 3), "PW1"), True)
-    put("PB1", (4, 2))
-    expect(pseudo((4, 2), "PW1"), True)
-    expect(pseudo((2, 2), "PW1"), False)
-
-
-def black_pawn_movement_and_capture():
-    reset_board()
-    put("PB1", (3, 6))
-    expect(pseudo((3, 5), "PB1"), True)
-    expect(pseudo((3, 4), "PB1"), True)
-    put("PW1", (4, 5))
-    expect(pseudo((4, 5), "PB1"), True)
-
-
-def pawn_blocked_by_piece():
-    reset_board()
-    put("PW1", (3, 1))
-    put("PB1", (3, 2))
-    expect(pseudo((3, 2), "PW1"), False)
-    expect(pseudo((3, 3), "PW1"), False)
-
-
-def king_one_square_and_bounds():
-    reset_board()
-    expect(pseudo((5, 0), "KW"), True)
-    expect(pseudo((6, 0), "KW"), False)
-
-
-# ---------------------------------------------------------------------------
-# Verify pawn_check_king passes the friendly king's OLD square as piece_pos.
-# These tests stub check_place only to inspect its arguments and avoid mixing
-# coordinate-flow verification with the attack-detection tests below.
-# ---------------------------------------------------------------------------
-
-def pawn_check_king_passes_stationary_king_origin_for_rook_move():
-    reset_board()
-    put("RW1", (0, 2))
-    observed = []
-    real_check_place = lm.check_place
-
-    def recording_check_place(game_pieces, move, board, color, piece_pos):
-        observed.append((move, color, piece_pos))
-        return True
-
-    lm.check_place = recording_check_place
+def apply_move_both(board, move, problems):
+    """Play `move` in the engine and in the oracle; verify they agree."""
+    fx, fy = chess.square_file(move.from_square), chess.square_rank(move.from_square)
+    tx, ty = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+    expected_victim = board.piece_at(move.to_square)
+    piece = ci.game_board[fy][fx]
+    line = " ".join(m.uci() for m in board.move_stack)
+    if piece == 0:
+        problems.append(f"engine has no piece on {sq(fx, fy)} before {move.uci()}\n"
+                        f"      line: {line}")
+        return False
     try:
-        result = lm.pawn_check_king((0, 3), PIECES["RW1"], ci.game_board)
+        ok, cap = lm.make_move((tx, ty), piece, ci.game_board)
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"CRASH in make_move {move.uci()}: {type(exc).__name__}: {exc}\n"
+                        f"      line: {line}")
+        return False
+    if not ok:
+        problems.append(f"make_move rejected oracle-legal {move.uci()}\n      line: {line}")
+        return False
+    if (cap is None) != (expected_victim is None) or (
+        cap is not None
+        and cap["rep"][0] != expected_victim.symbol().upper()
+    ):
+        problems.append(f"wrong captured piece for {move.uci()}: got {cap and cap['rep']}, "
+                        f"expected {expected_victim}\n      line: {line}")
+        return False
+    board.push(move)
+    if placement_fen() != board.board_fen():
+        problems.append(f"board diverged after {move.uci()}\n"
+                        f"      engine: {placement_fen()}\n"
+                        f"      oracle: {board.board_fen()}")
+        board.pop()
+        return False
+    bad = invariant_problems()
+    if bad:
+        problems.append(f"inconsistent state after {move.uci()}: {bad[:3]}")
+        board.pop()
+        return False
+    board.pop()
+    return True
+
+
+def walk(board, depth, stats, problems, limit=8):
+    """Differential walk: compare move sets at every node down to `depth`.
+    stats['leaves'] = number of engine moves at depth-1 nodes (= perft(depth))."""
+    if len(problems) >= limit:
+        return
+    stats["nodes"] += 1
+    ok = compare_position(board, problems, limit)
+    if depth == 1:
+        ora, _ = oracle_moves(board)
+        stats["leaves"] += len(ora)
+        return
+    if not ok:
+        return  # don't descend through a broken node
+    for move in playable_moves(board):
+        snap = positions()
+        if apply_move_both(board, move, problems):
+            board.push(move)
+            walk(board, depth - 1, stats, problems, limit)
+            board.pop()
+        restore(snap)
+        if len(problems) >= limit:
+            return
+
+
+def report(problems, header):
+    if problems:
+        raise AssertionError(
+            f"{header}: {len(problems)} problem(s) (showing up to 8)\n    - "
+            + "\n    - ".join(problems[:8])
+        )
+
+
+# ==========================================================================
+# 1. LAYOUT
+# ==========================================================================
+
+@case("layout: initial position is the standard chess start")
+def _():
+    restore(INITIAL)
+    assert placement_fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", placement_fen()
+    assert not invariant_problems(), invariant_problems()
+
+
+@case("layout: 32 pieces, unique reps, ci.KW / ci.KB are the real kings")
+def _():
+    assert len(ci.game_piece) == 32
+    assert len({p["rep"] for p in ci.game_piece}) == 32
+    assert ci.KW is PIECES["KW"] and ci.KB is PIECES["KB"], \
+        "ci.KW / ci.KB must be the same dict objects stored in game_piece"
+
+
+@case("layout: check_place's index ranges hold the ENEMY pieces")
+def _():
+    # check_place hard-codes game_piece[16:32] as the enemy of White and
+    # game_piece[0:16] as the enemy of Black. Anything that reorders game_piece
+    # silently breaks king safety.
+    assert all(p["rep"][1] == "B" for p in ci.game_piece[16:32]), \
+        "game_piece[16:32] must all be black (used when color == 'W')"
+    assert all(p["rep"][1] == "W" for p in ci.game_piece[0:16]), \
+        "game_piece[0:16] must all be white (used when color == 'B')"
+
+
+@case("layout: out-of-board destinations never crash or succeed")
+def _():
+    load_fen("k7/8/8/3N4/8/8/8/R3K2R w")
+    for rep in ["NW1", "RW1", "RW2", "KW", "KB"]:
+        for dest in [(8, 0), (-1, 0), (0, 8), (0, -1), (9, 9), (-3, -3)]:
+            flag, _ = lm.check_move(dest, PIECES[rep], ci.game_board)
+            assert flag is False, f"{rep} accepted off-board {dest}"
+
+
+# ==========================================================================
+# 2. GEOMETRY (recursion=False -> king safety off)
+# ==========================================================================
+
+def geometry(fen, rep, expected_text):
+    load_fen(fen)
+    got = pseudo_targets(rep)
+    want = {parse_sq(t) for t in expected_text.split()}
+    assert got == want, (
+        f"\n    FEN: {fen}\n    expected: {fmt_sqs(want)}\n    got:      {fmt_sqs(got)}"
+        f"\n    missing: {fmt_sqs(want - got)}\n    extra:   {fmt_sqs(got - want)}"
+    )
+
+
+@case("geometry: knight in the centre has 8 targets")
+def _():
+    geometry("k7/8/8/3N4/8/8/8/7K w", "NW1", "b4 b6 c3 c7 e3 e7 f4 f6")
+
+
+@case("geometry: knight in the corner has 2 targets")
+def _():
+    geometry("k7/8/8/8/8/8/8/N6K w", "NW1", "b3 c2")
+
+
+@case("geometry: knight jumps over pieces, captures enemy, not friendly")
+def _():
+    geometry("k7/8/8/8/8/2pP4/PPP5/1N5K w", "NW1", "a3 c3 d2".replace(" d2", " d2"))
+    geometry("k7/8/8/8/8/2P5/8/1N5K w", "NW1", "a3 d2")
+
+
+@case("geometry: rook on open board has 14 targets")
+def _():
+    load_fen("k7/8/8/8/3R4/8/8/7K w")
+    t = pseudo_targets("RW1")
+    assert len(t) == 14, fmt_sqs(t)
+    assert all(a == 3 or b == 3 for a, b in t)
+
+
+@case("geometry: rook is blocked by friend, captures first enemy only")
+def _():
+    geometry("k7/8/8/8/8/8/8/R2pp2K w", "RW1", "a2 a3 a4 a5 a6 a7 a8 b1 c1 d1")
+    load_fen("k7/8/8/8/P7/8/8/R6K w")
+    t = pseudo_targets("RW1")
+    assert parse_sq("a4") not in t and parse_sq("a3") in t, fmt_sqs(t)
+
+
+@case("geometry: bishop on open board (d4) has 13 targets, all diagonal")
+def _():
+    load_fen("k7/8/8/8/3B4/8/8/7K w")
+    t = pseudo_targets("BW1")
+    assert len(t) == 13, fmt_sqs(t)
+    assert all(abs(a - 3) == abs(b - 3) for a, b in t)
+
+
+@case("geometry: bishop blocked by friend / stops at first enemy")
+def _():
+    geometry("k7/8/8/8/8/2P5/8/B6K w", "BW1", "b2")
+    geometry("k7/8/8/8/3p4/8/8/B6K w", "BW1", "b2 c3 d4")
+
+
+@case("geometry: bishop CANNOT capture through a blocker")
+def _():
+    # Bc1: both upward diagonals stay alive, so a dead-ray shortcut can't hide the bug.
+    # own pawn d2, enemy pawn e3 behind it -> only b2, a3 reachable
+    geometry("k7/8/8/8/8/4p3/3P4/2B4K w", "BW1", "b2 a3")
+    # corner bishop version
+    geometry("k7/8/8/8/3p4/2P5/8/B6K w", "BW1", "b2")
+
+
+@case("geometry: bishop cannot capture through an ENEMY blocker either")
+def _():
+    geometry("k7/8/8/8/8/4p3/3p4/2B4K w", "BW1", "b2 a3 d2")
+
+
+@case("geometry: queen on open board (d4) has 27 targets")
+def _():
+    load_fen("k7/8/8/8/3Q4/8/8/7K w")
+    t = pseudo_targets("QW")
+    assert len(t) == 27, fmt_sqs(t)
+
+
+@case("geometry: queen cannot capture through a blocker (vertical)")
+def _():
+    # Qd1, own pawn d3, enemy pawn d5
+    load_fen("k7/8/8/3p4/8/3P4/8/3Q3K w")
+    t = pseudo_targets("QW")
+    assert parse_sq("d2") in t
+    assert parse_sq("d3") not in t and parse_sq("d5") not in t, \
+        f"queen reached past its own pawn: {fmt_sqs(t)}"
+
+
+@case("geometry: queen cannot capture through a blocker (diagonal)")
+def _():
+    # Qc1, own pawn e3, enemy pawn f4 behind it
+    load_fen("k7/8/8/8/5p2/4P3/8/2Q4K w")
+    t = pseudo_targets("QW")
+    assert parse_sq("d2") in t
+    assert parse_sq("e3") not in t and parse_sq("f4") not in t, \
+        f"queen reached past its own pawn: {fmt_sqs(t)}"
+
+
+@case("geometry: queen cannot capture through a blocker (anti-diagonal, down)")
+def _():
+    # Qh8-side check: Qf4, own pawn e3, enemy pawn d2
+    load_fen("k7/8/8/8/5Q2/4P3/3p4/7K w")
+    t = pseudo_targets("QW")
+    assert parse_sq("e3") not in t and parse_sq("d2") not in t, fmt_sqs(t)
+
+
+@case("geometry: white pawn single/double step, only from start rank")
+def _():
+    geometry("k7/8/8/8/8/8/3P4/7K w", "PW1", "d3 d4")
+    geometry("k7/8/8/8/8/3P4/8/7K w", "PW1", "d4")
+
+
+@case("geometry: black pawn single/double step, only from start rank")
+def _():
+    geometry("k7/3p4/8/8/8/8/8/7K b", "PB1", "d6 d5")
+    geometry("k7/8/8/3p4/8/8/8/7K b", "PB1", "d4")
+
+
+@case("geometry: pawn diagonal captures only onto enemy pieces")
+def _():
+    geometry("k7/8/8/8/8/2p1p3/3P4/7K w", "PW1", "c3 e3 d3 d4")
+    load_fen("k7/8/8/8/8/2P1P3/3P4/7K w")
+    t = pseudo_targets(rep_at("d2"))
+    assert t == {parse_sq("d3"), parse_sq("d4")}, fmt_sqs(t)
+
+
+@case("geometry: pawn blocked straight ahead cannot move or capture forward")
+def _():
+    geometry("k7/8/8/8/8/3p4/3P4/7K w", "PW1", "")
+    geometry("k7/8/8/8/3p4/8/3P4/7K w", "PW1", "d3")  # double step blocked at d4
+
+
+@case("geometry: pawn on the a/h file does not wrap around the board")
+def _():
+    load_fen("k7/8/8/8/8/7p/P6P/7K w")  # a2, h2 pawns; black pawn h3 would be 'wrap' target of a-file
+    t = pseudo_targets("PW1")
+    assert t == {parse_sq("a3"), parse_sq("a4")}, fmt_sqs(t)
+
+
+@case("geometry: king has 8 targets in centre, 3 in corner")
+def _():
+    load_fen("k7/8/8/8/3K4/8/8/8 w")
+    assert len(pseudo_targets("KW")) == 8
+    load_fen("k7/8/8/8/8/8/8/K7 w")
+    assert pseudo_targets("KW") == {parse_sq(s) for s in ["a2", "b1", "b2"]}
+
+
+# ==========================================================================
+# 3. KING SAFETY (hand-computed expectations)
+# ==========================================================================
+
+@case("safety: start position has exactly 20 legal moves for each side")
+def _():
+    load_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w")
+    assert len(engine_moves("W")) == 20
+    assert len(engine_moves("B")) == 20
+
+
+@case("safety: non-king move with stationary king does not crash")
+def _():
+    load_fen("k7/8/8/8/8/R7/8/4K3 w")
+    flag, _ = lm.check_move((0, 3), PIECES["RW1"], ci.game_board)
+    assert flag is True
+
+
+@case("safety: king in check by rook cannot stay on the attacked rank")
+def _():
+    assert_moves("k7/8/8/8/8/8/8/K6r w", "a1a2 a1b2", "b1 is attacked by the rook")
+
+
+@case("safety: x-ray — king cannot step away along the checking line")
+def _():
+    assert_moves("k7/8/8/8/8/8/8/1K5r w", "b1a2 b1b2 b1c2",
+                 "a1 and c1 are still on the rook's rank (king's old square is no shield)")
+
+
+@case("safety: pinned rook only moves along the pin")
+def _():
+    assert_moves(
+        "k3r3/8/8/8/8/8/4R3/4K3 w",
+        "e2e3 e2e4 e2e5 e2e6 e2e7 e2e8 e1d1 e1f1 e1d2 e1f2",
+    )
+
+
+@case("safety: pinned pawn (diagonal pin) cannot advance")
+def _():
+    # Ba5 pins Pc3 to Ke1 through b4: the pawn has no legal move
+    assert_moves("4k3/8/8/b7/8/2P5/8/4K3 w", "e1d1 e1e2 e1f1 e1d2 e1f2",
+                 "pawn c3 is pinned to the king by Ba5")
+
+
+@case("safety: block a rook check with another rook")
+def _():
+    assert_moves("k3r3/8/8/8/8/8/R7/4K3 w", "a2e2 e1d1 e1f1 e1d2 e1f2")
+
+
+@case("safety: capture the checking knight with a pawn")
+def _():
+    assert_moves("k7/8/8/8/8/3n4/4P3/4K3 w", "e2d3 e1d1 e1f1 e1d2")
+
+
+@case("safety: king captures an undefended checker")
+def _():
+    assert_moves("k7/8/8/8/8/8/3q4/4K3 w", "e1d2 e1f1")
+
+
+@case("safety: king cannot capture a DEFENDED checker")
+def _():
+    assert_moves("k2r4/8/8/8/8/8/3q4/4K3 w", "e1f1", "d2 is defended by the rook on d8")
+
+
+@case("safety: double check — only the king may move")
+def _():
+    assert_moves("4k3/8/8/8/1b6/5n2/8/4K3 w", "e1d1 e1e2 e1f1 e1f2")
+
+
+@case("safety: kings may not become adjacent (white)")
+def _():
+    assert_moves("8/8/8/8/8/5k2/8/4K3 w", "e1d1 e1f1 e1d2",
+                 "e2 and f2 are adjacent to the black king on f3")
+
+
+@case("safety: kings may not become adjacent (black)")
+def _():
+    assert_moves("4k3/8/5K2/8/8/8/8/8 b", "e8d8 e8f8 e8d7")
+
+
+@case("safety: a far-away enemy PAWN near the king's destination is not a threat")
+def _():
+    assert_moves("k7/8/8/8/8/8/7p/4K3 w", "e1d1 e1f1 e1d2 e1e2 e1f2",
+                 "pawn h2 only attacks g1")
+
+
+@case("safety: a far-away enemy KNIGHT near the destination is not a threat")
+def _():
+    # Nh3 attacks g1, f2, f4, g5; e1 king's other squares are fine
+    assert_moves("k7/8/8/8/8/7n/8/4K3 w", "e1d1 e1f1 e1d2 e1e2")
+
+
+@case("safety: black king safety mirrors white (rook check, black to move)")
+def _():
+    assert_moves("k6R/8/8/8/8/8/8/K7 b", "a8a7 a8b7")
+
+
+@case("safety: checkmate position has no legal moves (fool's mate)")
+def _():
+    assert_moves("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w", "")
+
+
+@case("safety: stalemate position has no legal moves")
+def _():
+    assert_moves("7k/5Q2/6K1/8/8/8/8/8 b", "")
+
+
+@case("internals: check_penultimate only reacts to the enemy KING")
+def _():
+    load_fen("k7/8/8/8/8/8/7p/4K3 w")
+    assert lm.check_penultimate((5, 0), ci.game_board, "W", (4, 0)) is False, \
+        "a black pawn in the 5x5 ring was treated as a king"
+
+
+@case("internals: check_penultimate sees a king adjacent to the destination")
+def _():
+    load_fen("8/8/8/8/8/5k2/8/4K3 w")
+    assert lm.check_penultimate((5, 1), ci.game_board, "W", (4, 0)) is True, \
+        "black king on f3 is adjacent to f2 but was not detected"
+
+
+@case("internals: pawn_check_king passes the friendly king's square as piece_pos")
+def _():
+    load_fen("k7/8/8/8/8/R7/8/4K3 w")
+    seen, real = [], lm.check_place
+    lm.check_place = lambda gp, move, board, color, pos, rep: (
+        seen.append((move, color, pos, rep)) or True
+    )
+    try:
+        assert lm.pawn_check_king((0, 3), PIECES["RW1"], ci.game_board) is True
     finally:
-        lm.check_place = real_check_place
-
-    assert result is True
-    assert observed == [((4, 0), "W", (4, 0))], observed
-    assert PIECES["RW1"]["pos"] == (0, 2)
-    assert ci.game_board[2][0] is PIECES["RW1"]
-    assert ci.game_board[3][0] == 0
+        lm.check_place = real
+    assert seen == [((4, 0), "W", (4, 0), "R")], seen
 
 
-def pawn_check_king_passes_king_old_square_for_king_move():
-    reset_board()
-    observed = []
-    real_check_place = lm.check_place
-
-    def recording_check_place(game_pieces, move, board, color, piece_pos):
-        observed.append((move, color, piece_pos))
-        return True
-
-    lm.check_place = recording_check_place
+@case("internals: pawn_check_king passes the king's OLD square when the king moves")
+def _():
+    load_fen("k7/8/8/8/8/8/8/4K3 w")
+    seen, real = [], lm.check_place
+    lm.check_place = lambda gp, move, board, color, pos, rep: (
+        seen.append((move, color, pos, rep)) or True
+    )
     try:
-        result = lm.pawn_check_king((5, 1), PIECES["KW"], ci.game_board)
+        lm.pawn_check_king((5, 1), PIECES["KW"], ci.game_board)
     finally:
-        lm.check_place = real_check_place
-
-    assert result is True
-    assert observed == [((5, 1), "W", (4, 0))], observed
-    assert PIECES["KW"]["pos"] == (4, 0)
-    assert ci.game_board[0][4] is PIECES["KW"]
-    assert ci.game_board[1][5] == 0
+        lm.check_place = real
+    assert seen == [((5, 1), "W", (4, 0), "K")], seen
 
 
-# ---------------------------------------------------------------------------
-# Full king-safety checks
-# ---------------------------------------------------------------------------
-
-def king_cannot_move_into_rook_attack():
-    reset_board()
-    put("RB1", (4, 7))
-    expect(legal((4, 1), "KW"), False)
-
-
-def king_captures_undefended_piece():
-    reset_board()
-    put("KW", (4, 4))
-    put("PB1", (5, 5))
-    expect(legal((5, 5), "KW"), True)
-
-
-def king_cannot_capture_defended_piece():
-    reset_board()
-    put("KW", (4, 4))
-    put("PB1", (5, 5))
-    put("RB1", (5, 7))
-    expect(legal((5, 5), "KW"), False)
-
-
-def check_place_detects_rook_attack():
-    reset_board()
-    put("KW", (3, 3))
-    put("RB1", (4, 7))
-    assert lm.check_place(
-        ci.game_piece, (4, 3), ci.game_board, "W", (3, 3)
-    ) is False
-
-
-def check_place_detects_knight_attack():
-    reset_board()
-    put("KW", (3, 4))
-    put("NB1", (3, 6))
-    assert lm.check_place(
-        ci.game_piece, (4, 4), ci.game_board, "W", (3, 4)
-    ) is False
-
-
-def check_place_detects_pawn_attack():
-    reset_board()
-    put("KW", (3, 4))
-    put("PB1", (3, 5))
-    assert lm.check_place(
-        ci.game_piece, (4, 4), ci.game_board, "W", (3, 4)
-    ) is False
-
-
-def check_place_does_not_report_distant_rook_as_attack():
-    reset_board()
-    put("KW", (3, 4))
-    put("RB1", (6, 5))
-    assert lm.check_place(
-        ci.game_piece, (4, 4), ci.game_board, "W", (3, 4)
-    ) is True
-
-
-def non_king_move_with_stationary_king_does_not_raise():
-    """A normal non-king move leaves king_pos == piece_pos.
-
-    This is a regression test for check_place's opposing-king branch. The
-    current check_place always calls check_penultimate, whose check_l lookup
-    has no (0, 0) entry. The test should pass once that dispatch is corrected;
-    it is intentionally not worked around by adding a (0, 0) dictionary key.
-    """
-    reset_board()
-    put("RW1", (0, 2))
-    result = legal((0, 3), "RW1")
-    expect(result, True)
-
-
-# ---------------------------------------------------------------------------
-# Pins, state restoration, and make_move
-# ---------------------------------------------------------------------------
-
-def pinned_rook_cannot_leave_file():
-    reset_board()
-    put("RW1", (4, 1))
-    put("RB1", (4, 7))
-    expect(legal((3, 1), "RW1"), False)
-
-
-def pinned_rook_can_stay_on_file():
-    reset_board()
-    put("RW1", (4, 1))
-    put("RB1", (4, 7))
-    expect(legal((4, 2), "RW1"), True)
-
-
-def rook_blocks_check():
-    reset_board()
-    put("RB1", (4, 7))
-    put("RW1", (0, 1))
-    expect(legal((4, 1), "RW1"), True)
-
-
-def rook_captures_checking_rook():
-    reset_board()
-    put("RB1", (4, 7))
-    put("RW1", (4, 5))
-    expect(legal((4, 7), "RW1"), True)
-
-
-def validation_restores_board_and_positions():
-    reset_board()
-    put("RW1", (0, 0))
-    put("PB1", (0, 3))
-    before = snapshot()
+@case("internals: pawn_check_king passes the king's OLD square when the king moves")
+def _():
+    load_fen("k7/8/8/8/8/8/8/4K3 w")
+    seen, real = [], lm.check_place
+    lm.check_place = lambda gp, move, board, color, pos, rep: (
+    seen.append((move, color, pos, rep)) or True
+)
     try:
-        legal((0, 3), "RW1")
+        lm.pawn_check_king((5, 1), PIECES["KW"], ci.game_board)
     finally:
-        # This also checks restoration if validation raises partway through.
-        assert_snapshot(before)
+        lm.check_place = real
+    assert seen == [((4, 0), "W", (4, 0), "R")]
 
 
-def successful_capture_updates_state():
-    reset_board()
-    put("KW", (7, 0))
-    put("RW1", (0, 0))
-    put("PB1", (0, 3))
-    moved, captured = lm.make_move((0, 3), PIECES["RW1"], ci.game_board)
-    assert moved is True
-    assert captured is PIECES["PB1"]
-    assert PIECES["RW1"]["pos"] == (0, 3)
-    assert PIECES["PB1"]["pos"] == (-1, -1)
-    assert ci.game_board[3][0] is PIECES["RW1"]
+# ==========================================================================
+# 4. STATE SAFETY
+# ==========================================================================
+
+@case("state: enumerating every move leaves the board untouched")
+def _():
+    for fen in [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w",
+        "k3r3/8/8/8/8/8/4R3/4K3 w",
+    ]:
+        load_fen(fen)
+        before = full_state()
+        for color in "WB":
+            try:
+                engine_moves(color)
+            except EngineCrash:
+                pass
+            assert full_state() == before, f"state changed while enumerating {color} in {fen}"
+        assert not invariant_problems()
 
 
-def invalid_move_preserves_state():
-    reset_board()
-    put("RW1", (0, 0))
-    before = snapshot()
-    moved, captured = lm.make_move((1, 1), PIECES["RW1"], ci.game_board)
-    assert moved is False and captured is None
-    assert_snapshot(before)
+@case("state: validation restores the board even if check_place raises")
+def _():
+    load_fen("k7/8/8/8/8/R7/3p4/4K3 w")  # rook move that captures nothing, plus a capture case
+    before = full_state()
+    real = lm.check_place
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    lm.check_place = boom
+    try:
+        for target in [(0, 4), (3, 2)]:
+            try:
+                lm.pawn_check_king(target, PIECES["RW1"], ci.game_board)
+            except RuntimeError:
+                pass
+    finally:
+        lm.check_place = real
+    assert full_state() == before, \
+        "pawn_check_king mutates the board and has no try/finally to undo it"
 
 
-TESTS = [
-    ("Knight movement geometry", knight_movement_geometry),
-    ("Knight jumps and captures", knight_jumps_and_captures),
-    ("Knight cannot capture friendly", knight_cannot_capture_friendly),
-    ("Rook movement and blocking", rook_movement_and_blocking),
-    ("Rook captures first enemy only", rook_captures_first_enemy_only),
-    ("Bishop movement and blocking", bishop_movement_and_blocking),
-    ("Queen movement", queen_movement),
-    ("White pawn movement and capture", white_pawn_movement_and_capture),
-    ("Black pawn movement and capture", black_pawn_movement_and_capture),
-    ("Pawn blocked by piece", pawn_blocked_by_piece),
-    ("King one square and bounds", king_one_square_and_bounds),
-    ("pawn_check_king passes stationary king origin", pawn_check_king_passes_stationary_king_origin_for_rook_move),
-    ("pawn_check_king passes king old square", pawn_check_king_passes_king_old_square_for_king_move),
-    ("King cannot move into rook attack", king_cannot_move_into_rook_attack),
-    ("King captures undefended piece", king_captures_undefended_piece),
-    ("King cannot capture defended piece", king_cannot_capture_defended_piece),
-    ("check_place detects rook attack (5 args)", check_place_detects_rook_attack),
-    ("check_place detects knight attack (5 args)", check_place_detects_knight_attack),
-    ("check_place detects pawn attack (5 args)", check_place_detects_pawn_attack),
-    ("check_place ignores distant rook attack", check_place_does_not_report_distant_rook_as_attack),
-    ("Non-king move with stationary king does not raise", non_king_move_with_stationary_king_does_not_raise),
-    ("Pinned rook cannot leave file", pinned_rook_cannot_leave_file),
-    ("Pinned rook can stay on file", pinned_rook_can_stay_on_file),
-    ("Rook blocks check", rook_blocks_check),
-    ("Rook captures checking rook", rook_captures_checking_rook),
-    ("Validation restores board and positions", validation_restores_board_and_positions),
-    ("Successful capture updates state", successful_capture_updates_state),
-    ("Invalid move preserves state", invalid_move_preserves_state),
+@case("state: capture simulation restores the captured piece's position")
+def _():
+    load_fen("k7/8/8/8/p7/R7/8/4K3 w")
+    pawn = PIECES["PB1"]
+    assert tuple(pawn["pos"]) == (0, 3)
+    flag, cap = lm.check_move((0, 3), PIECES["RW1"], ci.game_board)
+    assert flag and cap is pawn
+    assert tuple(pawn["pos"]) == (0, 3), f"captured pawn left at {pawn['pos']}"
+    assert not invariant_problems()
+
+
+# ==========================================================================
+# 5. make_move
+# ==========================================================================
+
+@case("make_move: quiet move updates board and piece")
+def _():
+    restore(INITIAL)
+    ok, cap = play("e2", "e4")
+    assert ok and cap is None
+    assert placement_fen() == "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"
+    assert not invariant_problems()
+
+
+@case("make_move: capture removes victim and returns it")
+def _():
+    load_fen("k7/8/8/8/p7/R7/8/7K w")
+    victim = ci.game_board[3][0]
+    ok, cap = play("a3", "a4")
+    assert ok and cap is victim
+    assert tuple(victim["pos"]) == (-1, -1)
+    assert ci.game_board[3][0]["rep"][0] == "R"
+    assert not invariant_problems()
+
+
+@case("make_move: illegal move changes nothing and returns (False, None)")
+def _():
+    restore(INITIAL)
+    before = full_state()
+    for frm, to in [("e2", "e5"), ("a1", "a4"), ("b1", "b3"), ("e1", "e2"), ("e2", "d3")]:
+        assert play(frm, to) == (False, None), f"{frm}{to} should be illegal"
+    assert full_state() == before
+
+
+@case("make_move: move that leaves own king in check is refused")
+def _():
+    load_fen("k3r3/8/8/8/8/8/4R3/4K3 w")
+    before = full_state()
+    assert play("e2", "d2") == (False, None)
+    assert full_state() == before
+
+
+@case("make_move: scholar's-mate line plays out and mate is detected")
+def _():
+    restore(INITIAL)
+    for frm, to in [("e2", "e4"), ("e7", "e5"), ("f1", "c4"), ("b8", "c6"),
+                    ("d1", "h5"), ("g8", "f6"), ("h5", "f7")]:
+        ok, _ = play(frm, to)
+        assert ok, f"{frm}{to} rejected"
+    assert placement_fen() == "r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR", placement_fen()
+    legal_black = engine_moves("B")
+    assert legal_black == set(), f"black is mated but engine offers {fmt(legal_black)}"
+
+
+# ==========================================================================
+# 6. ORACLE (python-chess)
+# ==========================================================================
+
+CORPUS = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w - - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w - - 1 3",
+    "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+    "4k3/8/8/b7/8/2P5/8/4K3 w - - 0 1",
+    "4k3/8/8/8/1b6/5n2/8/4K3 w - - 0 1",
+    "k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+    "2r3k1/5ppp/8/8/8/8/5PPP/R3R1K1 w - - 0 1",
+    "4k3/8/8/8/8/8/4q3/R3K2R w - - 0 1",
+    "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w - - 4 4",
+    "r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 b - - 0 9",
+    "3r2k1/5p1p/6p1/8/8/1B6/5PPP/3R2K1 w - - 0 1",
+    "8/8/8/3k4/8/3K4/3P4/8 w - - 0 1",
+    "8/5k2/8/8/2B5/8/8/R3K3 w - - 0 1",
+    "1k6/8/8/8/8/8/1q6/1K6 w - - 0 1",
+    "7k/8/8/8/8/8/6q1/7K w - - 0 1",
+    "4k3/4r3/8/8/8/8/4B3/4K3 w - - 0 1",
+    "4k3/8/8/1Pp5/8/8/8/4K3 w - - 0 1",
 ]
 
 
-if __name__ == "__main__":
-    print("\n========== CHESS ENGINE TEST SUITE (5-ARG check_place) ==========\n")
-    for name, fn in TESTS:
-        test(name, fn)
+@case("oracle: FEN corpus — engine legal moves == python-chess (both sides to move)", "oracle")
+def _():
+    need_oracle()
+    problems = []
+    for fen in CORPUS:
+        for turn in (True, False):
+            board = chess.Board(fen)
+            board.turn = turn
+            board.ep_square = None
+            board.castling_rights = 0
+            if board.was_into_check():  # side NOT to move is in check: not a real position
+                continue
+            try:
+                load_fen(board.board_fen() + " w")
+            except FenError as exc:
+                problems.append(str(exc))
+                continue
+            compare_position(board, problems, 99)
+    report(problems, "engine disagrees with python-chess")
 
-    print("\n===============================================================")
-    print(f"TOTAL:  {passed + failed}")
-    print(f"PASSED: {passed}")
-    print(f"FAILED: {failed}")
-    if failed_tests:
-        print("\nFAILED TESTS:")
-        for name in failed_tests:
-            print(" -", name)
-    else:
-        print("\nALL TESTS PASSED!")
+
+PERFT_START = {1: 20, 2: 400, 3: 8902, 4: 197281}
+
+
+@case("oracle: walk the full move tree from the start (depth set by --depth)", "oracle")
+def _():
+    need_oracle()
+    depth = ARGS.depth
+    restore(INITIAL)
+    board = chess.Board()
+    stats, problems = {"nodes": 0, "leaves": 0}, []
+    walk(board, depth, stats, problems)
+    report(problems, f"tree walk to depth {depth} ({stats['nodes']} nodes)")
+    if depth in PERFT_START:
+        assert stats["leaves"] == PERFT_START[depth], \
+            f"perft({depth}) = {stats['leaves']}, expected {PERFT_START[depth]}"
+
+
+@case("oracle: tree walk from a tactical middlegame (kiwipete, no castling/e.p.)", "oracle")
+def _():
+    need_oracle()
+    fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w - - 0 1"
+    board = chess.Board(fen)
+    load_fen(fen)
+    stats, problems = {"nodes": 0, "leaves": 0}, []
+    walk(board, min(ARGS.depth, 2), stats, problems)
+    report(problems, f"kiwipete walk ({stats['nodes']} nodes)")
+
+
+@case("oracle: random playouts — move sets and make_move agree every ply", "oracle")
+def _():
+    need_oracle()
+    rng = random.Random(ARGS.seed)
+    problems, plies_done = [], 0
+    for g in range(ARGS.games):
+        restore(INITIAL)
+        board = chess.Board()
+        for ply in range(ARGS.plies):
+            if len(problems) >= 8:
+                break
+            if not compare_position(board, problems, 8):
+                break
+            plies_done += 1
+            # also check the side that is NOT to move (when legal to do so)
+            if not board.is_check():
+                board.push(chess.Move.null())
+                try:
+                    board.ep_square = None
+                    other = "W" if board.turn else "B"
+                    ora, _ = oracle_moves(board)
+                    try:
+                        eng = engine_moves(other)
+                        if eng != ora:
+                            problems.append("(opposite side) " + describe_diff(board, eng, ora))
+                    except EngineCrash as exc:
+                        problems.append(f"CRASH (opposite side) {exc}\n      FEN: {board.fen()}")
+                finally:
+                    board.pop()
+            moves = playable_moves(board)
+            if not moves:
+                break
+            interesting = [m for m in moves if board.is_capture(m) or board.gives_check(m)]
+            move = rng.choice(interesting if interesting and rng.random() < 0.4 else moves)
+            if not apply_move_both(board, move, problems):
+                break
+            # apply_move_both leaves the engine moved & the oracle un-pushed -> push now
+            board.push(move)
+    report(problems, f"random playouts (seed {ARGS.seed}, {plies_done} positions checked)")
+
+
+# ==========================================================================
+# 7. GAPS — features the engine doesn't have (informational)
+# ==========================================================================
+
+@case("gap: castling (king e1 -> g1 / c1 with rooks home)", "gap")
+def _():
+    load_fen("4k3/8/8/8/8/8/8/R3K2R w")
+    got = engine_moves("W")
+    assert mv("e1g1") <= got and mv("e1c1") <= got, "castling moves not offered"
+
+
+@case("gap: castling is refused through / out of check", "gap")
+def _():
+    # black rook f2 attacks f1, so O-O is illegal but O-O-O is fine
+    load_fen("4k3/8/8/8/8/8/5r2/R3K2R w")
+    got = engine_moves("W")
+    assert mv("e1c1") <= got, "queen-side castling not offered"
+    assert mv("e1g1").isdisjoint(got), "castled through an attacked square"
+
+
+@case("gap: en passant capture", "gap")
+def _():
+    # Needs engine-side memory of the last double step; a bare FEN can't express it,
+    # so play it for real: white pawn e5, black plays d7-d5, white e5xd6.
+    load_fen("4k3/3p4/8/4P3/8/8/8/4K3 b")
+    assert lm.make_move((3, 4), PIECES["PB1"], ci.game_board)[0]
+    got = engine_moves("W")
+    assert mv("e5d6") <= got, "en passant not offered right after d7-d5"
+
+
+@case("gap: pawn on the last rank doesn't crash validation (promotion)", "gap")
+def _():
+    load_fen("k6P/8/8/8/8/8/8/K7 w")
+    lm.check_move((7, 6), PIECES["PW1"], ci.game_board)
+    load_fen("k7/8/8/8/8/8/8/K6p b")  # black pawn on rank 1
+    lm.check_move((7, 1), PIECES["PB1"], ci.game_board)
+
+
+@case("gap: promotion is possible (pawn reaching last rank becomes a piece)", "gap")
+def _():
+    load_fen("k7/7P/8/8/8/8/8/K7 w")
+    ok, _ = lm.make_move((7, 7), PIECES["PW1"], ci.game_board)
+    assert ok
+    assert PIECES["PW1"]["rep"][0] != "P", "pawn is still a pawn on the 8th rank"
+
+
+# --------------------------------------------------------------------------
+# Runner
+# --------------------------------------------------------------------------
+
+ARGS = None
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-k", default="", help="only run tests whose name contains this")
+    ap.add_argument("-v", action="store_true", help="show tracebacks")
+    ap.add_argument("--depth", type=int, default=3, help="tree-walk depth (default 3)")
+    ap.add_argument("--games", type=int, default=40, help="random playouts")
+    ap.add_argument("--plies", type=int, default=80, help="plies per playout")
+    ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--no-oracle", action="store_true", help="skip python-chess tests")
+    ARGS = ap.parse_args()
+
+    results = {"PASS": 0, "FAIL": 0, "GAP": 0, "SKIP": 0}
+    failed, gaps = [], []
+    print("\n=============== CHESS ENGINE END-TO-END SUITE ===============")
+    if chess is None:
+        print("(python-chess not found: oracle tests will be skipped)")
+    for name, kind, fn in TESTS:
+        if ARGS.k and ARGS.k.lower() not in name.lower():
+            continue
+        if kind == "oracle" and ARGS.no_oracle:
+            continue
+        restore(INITIAL)
+        try:
+            fn()
+            results["PASS"] += 1
+            print(f"[PASS] {name}")
+        except Skip as exc:
+            results["SKIP"] += 1
+            print(f"[SKIP] {name}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            status = "GAP " if kind == "gap" else "FAIL"
+            results["GAP" if kind == "gap" else "FAIL"] += 1
+            (gaps if kind == "gap" else failed).append(name)
+            first = str(exc).strip() or type(exc).__name__
+            print(f"[{status}] {name}\n    {type(exc).__name__}: {first}")
+            if ARGS.v:
+                traceback.print_exc()
+        finally:
+            restore(INITIAL)
+
+    print("\n==============================================================")
+    print("  ".join(f"{k}: {v}" for k, v in results.items()))
+    if failed:
+        print("\nFAILED:")
+        for n in failed:
+            print("  -", n)
+    if gaps:
+        print("\nNOT IMPLEMENTED YET (informational, not counted as failures):")
+        for n in gaps:
+            print("  -", n)
+    if not failed:
+        print("\nNo failures." if not gaps else "\nNo failures (gaps remain).")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

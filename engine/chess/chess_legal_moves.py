@@ -22,7 +22,7 @@ def pawn_check_king(move,piece,game_board):
     game_board[b][a]=piece
     if(atb_a!=0):
         atb_a["pos"]=(-1,-1) #temporarily remove the piece to check for king's safety
-    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og)
+    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og,piece["rep"][0])
     piece["pos"]=(x,y)
     game_board[y][x]=piece
     game_board[b][a]=atb_a #restore original positions
@@ -50,12 +50,12 @@ def check_penultimate(move,game_board,color,piece_pos): #checks any threat in 5x
             (-2,-1),(-1,-1),(0,-1),(1,-1),(2,-1),
             (-2,-2),(-1,-2),(0,-2),(1,-2),(2,-2),}
     for check in check_l[choice]:
-        x,y=check
-        if(0<=a+x<8 and 0<=b+y<8 and game_board[b+y][a+x]!=0 and game_board[b+y][a+x]["rep"][1]!=color):
+        m,n=check
+        if(0<=m+x<8 and 0<=n+y<8 and game_board[n+y][m+x]!=0 and game_board[n+y][m+x]["rep"][1]!=color and game_board[n+y][m+x]["rep"][0] == "K"):
             return True 
     return False
 
-def check_place(game_pieces,move,game_board,color,piece_pos): #check's if a king's move might pose any check/threat
+def check_place(game_pieces,move,game_board,color,piece_pos,rep): #check's if a king's move might pose any check/threat
     if(color=="W"):
         l=16
         u=32
@@ -69,7 +69,10 @@ def check_place(game_pieces,move,game_board,color,piece_pos): #check's if a king
         if(game_pieces[i]["rep"][0]!="K"):
             flag,cap=check_move(move,game_pieces[i],game_board,True,False)
         else:
-            flag=check_penultimate(move,game_board,color,piece_pos)
+            flag=False
+            if(rep=="K"):
+                print("penultimate called, mover =", rep, "dest =", move)
+                flag=check_penultimate(move,game_board,color,piece_pos)
         if(flag):
             return False 
     return True  
@@ -173,44 +176,40 @@ def check_bishop(move, piece, game_board,recursion):
     a,b=move
     choice=(a-x,b-y)
     targets=set()
-    f1=True
-    f2=True
-    for i in range(1,8-y): #+ve up
-        if(not f1 and not f2):
+
+    
+    # Up-right
+    for i in range(1, min(8-x, 8-y)):
+        if game_board[y+i][x+i] != 0:
+            if game_board[y+i][x+i]["rep"][1] != piece["rep"][1]:
+                targets.add((i, i))
             break
-        if(((y+i>7 or y+i<0) or (x+i>7 or x+i<0)) or (game_board[y+i][x+i]!=0 and game_board[y+i][x+i]["rep"][1]==piece["rep"][1])):
-            f1=False
-        elif(game_board[y+i][x+i]!=0 and game_board[y+i][x+i]["rep"][1]!=piece["rep"][1]):
-            f1=False
-            targets.add((i,i))
-        if(((y+i>7 or y+i<0) or (x-i>7 or x-i<0)) or (game_board[y+i][x-i]!=0 and game_board[y+i][x-i]["rep"][1]==piece["rep"][1])):
-            f2=False
-        elif(game_board[y+i][x-i]!=0 and game_board[y+i][x-i]["rep"][1]!=piece["rep"][1]):
-            f2=False
-            targets.add((-i,i))
-        if(f1): 
-            targets.add((i,i))
-        if(f2):
-            targets.add((-i,i))
-    f1=True
-    f2=True
-    for i in range(1,y+1-0): #-ve down
-        if(not f1 and not f2):
+        targets.add((i, i))
+
+    # Up-left
+    for i in range(1, min(x+1, 8-y)):
+        if game_board[y+i][x-i] != 0:
+            if game_board[y+i][x-i]["rep"][1] != piece["rep"][1]:
+                targets.add((-i, i))
             break
-        if(((y-i>7 or y-i<0) or (x+i>7 or x+i<0)) or (game_board[y-i][x+i]!=0 and game_board[y-i][x+i]["rep"][1]==piece["rep"][1])):
-            f1=False
-        elif(game_board[y-i][x+i]!=0 and game_board[y-i][x+i]["rep"][1]!=piece["rep"][1]):
-            f1=False
-            targets.add((i,-i))
-        if(((y-i>7 or y-i<0) or (x-i>7 or x-i<0)) or (game_board[y-i][x-i]!=0 and game_board[y-i][x-i]["rep"][1]==piece["rep"][1])):
-            f2=False
-        elif(game_board[y-i][x-i]!=0 and game_board[y-i][x-i]["rep"][1]!=piece["rep"][1]):
-            f2=False
-            targets.add((-i,-i))
-        if(f1):
-            targets.add((i,-i))
-        if(f2):
-            targets.add((-i,-i))
+        targets.add((-i, i))
+
+    # Down-right
+    for i in range(1, min(8-x, y+1)):
+        if game_board[y-i][x+i] != 0:
+            if game_board[y-i][x+i]["rep"][1] != piece["rep"][1]:
+                targets.add((i, -i))
+            break
+        targets.add((i, -i))
+
+    # Down-left
+    for i in range(1, min(x+1, y+1)):
+        if game_board[y-i][x-i] != 0:
+            if game_board[y-i][x-i]["rep"][1] != piece["rep"][1]:
+                targets.add((-i, -i))
+            break
+        targets.add((-i, -i))
+
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
@@ -223,76 +222,67 @@ def check_queen(move, piece, game_board,recursion):
     a,b=move
     choice=(a-x,b-y)
     targets=set()
-    f1=True
-    f2=True
-    f3=True
-    for i in range(1,8-y): #+ve up
-        if(not f1 and not f2 and not f3):
-            break
-        if(((y+i>7 or y+i<0))or(game_board[y+i][x]!=0 and game_board[y+i][x]["rep"][1]==piece["rep"][1])):
-            f1=False
-        elif(game_board[y+i][x]!=0 and game_board[y+i][x]["rep"][1]!=piece["rep"][1]):
-            f1=False
-            targets.add((0,i))
-        if(((y+i>7 or y+i<0)or(x+i>7 or x+i<0))or(game_board[y+i][x+i]!=0 and game_board[y+i][x+i]["rep"][1]==piece["rep"][1])):
-            f2=False
-        elif(game_board[y+i][x+i]!=0 and game_board[y+i][x+i]["rep"][1]!=piece["rep"][1]):
-            f2=False
-            targets.add((i,i))
-        if(((y+i>7 or y+i<0)or(x-i>7 or x-i<0))or(game_board[y+i][x-i]!=0 and game_board[y+i][x-i]["rep"][1]==piece["rep"][1])):
-            f3=False
-        elif(game_board[y+i][x-i]!=0 and game_board[y+i][x-i]["rep"][1]!=piece["rep"][1]):
-            f3=False
-            targets.add((-i,i))
-        if(f1):
-            targets.add((0,i))
-        if(f2):
-            targets.add((i,i))
-        if(f3):
-            targets.add((-i,i))
-    f1=True
-    f2=True
-    f3=True
-    for i in range(1,y+1-0): #-ve down
-        if(not f1 and not f2 and not f3):
-            break
-        if(((y-i>7 or y-i<0))or(game_board[y-i][x]!=0 and game_board[y-i][x]["rep"][1]==piece["rep"][1])):
-            f1=False
-        elif(game_board[y-i][x]!=0 and game_board[y-i][x]["rep"][1]!=piece["rep"][1]):
-            f1=False
-            targets.add((0,-i))
-        if(((y-i>7 or y-i<0)or(x+i>7 or x+i<0))or(game_board[y-i][x+i]!=0 and game_board[y-i][x+i]["rep"][1]==piece["rep"][1])):
-            f2=False
-        elif(game_board[y-i][x+i]!=0 and game_board[y-i][x+i]["rep"][1]!=piece["rep"][1]): 
-            f2=False
-            targets.add((i,-i))
-        if(((y-i>7 or y-i<0)or(x-i>7 or x-i<0))or(game_board[y-i][x-i]!=0 and game_board[y-i][x-i]["rep"][1]==piece["rep"][1])):
-            f3=False
-        elif(game_board[y-i][x-i]!=0 and game_board[y-i][x-i]["rep"][1]!=piece["rep"][1]):
-            f3=False
-            targets.add((-i,-i))
-        if(f1):
-            targets.add((0,-i))
-        if(f2):
-            targets.add((i,-i))
-        if(f3):
-            targets.add((-i,-i))
 
+    for i in range(1,8-y): #+ve up
+        if(game_board[y+i][x]!=0 and game_board[y+i][x]["rep"][1]==piece["rep"][1]):
+            break 
+        elif(game_board[y+i][x]!=0 and game_board[y+i][x]["rep"][1]!=piece["rep"][1]):
+            targets.add((0,i))
+            break
+        targets.add((0,i))
+    for i in range(1,y+1-0): #-ve down
+        if(game_board[y-i][x]!=0 and game_board[y-i][x]["rep"][1]==piece["rep"][1]):
+            break
+        elif(game_board[y-i][x]!=0 and game_board[y-i][x]["rep"][1]!=piece["rep"][1]):
+            targets.add((0,-i))
+            break
+        targets.add((0,-i))
     for i in range(1,8-x): #+ve right
-        if(((x+i>7 or x+i<0))or(game_board[y][x+i]!=0 and game_board[y][x+i]["rep"][1]==piece["rep"][1])):
+        if(game_board[y][x+i]!=0 and game_board[y][x+i]["rep"][1]==piece["rep"][1]):
             break
         elif(game_board[y][x+i]!=0 and game_board[y][x+i]["rep"][1]!=piece["rep"][1]):
             targets.add((i,0))
             break
         targets.add((i,0))
-
     for i in range(1,x+1-0): #-ve left
-        if(((x-i>7 or x-i<0))or(game_board[y][x-i]!=0 and game_board[y][x-i]["rep"][1]==piece["rep"][1])):
+        if(game_board[y][x-i]!=0 and game_board[y][x-i]["rep"][1]==piece["rep"][1]):
             break
         elif(game_board[y][x-i]!=0 and game_board[y][x-i]["rep"][1]!=piece["rep"][1]):
             targets.add((-i,0))
             break
         targets.add((-i,0))
+
+    # Up-right
+        for i in range(1, min(8-x, 8-y)):
+            if game_board[y+i][x+i] != 0:
+                if game_board[y+i][x+i]["rep"][1] != piece["rep"][1]:
+                    targets.add((i, i))
+                break
+            targets.add((i, i))
+    
+        # Up-left
+        for i in range(1, min(x+1, 8-y)):
+            if game_board[y+i][x-i] != 0:
+                if game_board[y+i][x-i]["rep"][1] != piece["rep"][1]:
+                    targets.add((-i, i))
+                break
+            targets.add((-i, i))
+    
+        # Down-right
+        for i in range(1, min(8-x, y+1)):
+            if game_board[y-i][x+i] != 0:
+                if game_board[y-i][x+i]["rep"][1] != piece["rep"][1]:
+                    targets.add((i, -i))
+                break
+            targets.add((i, -i))
+    
+        # Down-left
+        for i in range(1, min(x+1, y+1)):
+            if game_board[y-i][x-i] != 0:
+                if game_board[y-i][x-i]["rep"][1] != piece["rep"][1]:
+                    targets.add((-i, -i))
+                break
+            targets.add((-i, -i))
 
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
