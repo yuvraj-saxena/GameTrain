@@ -7,48 +7,72 @@ def pawn_check_king(move,piece,game_board):
     x,y=piece["pos"]
     a,b=move #piece's move
     col=piece["rep"][1]
-    if(col=="W"):
+    if(piece["rep"][0]=="K"):
+        king_pos=move
+        king_og=(x,y) #so that king's original position can be passed not any pawn-position.
+    elif(col=="W"):
         king_pos=chess_ingame.KW["pos"]
+        king_og=king_pos
     else:
         king_pos=chess_ingame.KB["pos"] #will be move to check_place
+        king_og=king_pos
     piece["pos"]=move
     game_board[y][x]=0 #temporarily move the piece to intended place
     atb_a=game_board[b][a]
     game_board[b][a]=piece
-    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col)
+    if(atb_a!=0):
+        atb_a["pos"]=(-1,-1) #temporarily remove the piece to check for king's safety
+    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og)
     piece["pos"]=(x,y)
     game_board[y][x]=piece
     game_board[b][a]=atb_a #restore original positions
+    if(atb_a!=0):
+        atb_a["pos"]=(a,b)
     return flag 
 
-def check_penultimate(move,game_board,color): #checks any threat in 5x5 sq vicinity of king's move
+def check_penultimate(move,game_board,color,piece_pos): #checks any threat in 5x5 sq vicinity of king's move
     a,b=move
+    x,y=piece_pos
+    choice=(a-x,b-y)
+    check_l={
+        (-1,1):[(-2,2),(-1,2),(0,2),(-2,0),(-2,1)],
+        (0,1):[(-1,2),(0,2),(1,2)],
+        (1,1):[(0,2),(1,2),(2,2),(2,1),(2,0)],
+        (1,0):[(2,1),(2,0),(2,-1)],
+        (1,-1):[(2,0),(2,-1),(2,-2),(1,-2),(0,-2)],
+        (0,-1):[(1,-2),(0,-2),(-1,-2)],
+        (-1,-1):[(0,-2),(-1,-2),(-2,-2),(-2,-1),(-2,0)],
+        (-1,0):[(-2,-1),(-2,0),(-2,1)]
+    }
     checks={(-2,2),(-1,2),(0,2),(1,2),(2,2),
             (-2,1),(-1,1),(0,1),(1,1),(2,1),
             (-2,0),(-1,0),(0,0),(1,0),(2,0),
             (-2,-1),(-1,-1),(0,-1),(1,-1),(2,-1),
             (-2,-2),(-1,-2),(0,-2),(1,-2),(2,-2),}
-    for check in checks:
+    for check in check_l[choice]:
         x,y=check
         if(0<=a+x<8 and 0<=b+y<8 and game_board[b+y][a+x]!=0 and game_board[b+y][a+x]["rep"][1]!=color):
             return True 
     return False
 
-def check_place(game_pieces,move,game_board,color): #check's if a king's move might pose any check/threat
+def check_place(game_pieces,move,game_board,color,piece_pos): #check's if a king's move might pose any check/threat
     if(color=="W"):
-        l=17
+        l=16
         u=32
     else:
         l=0
         u=16
     for i in range(l,u):
+        x,y=game_pieces[i]["pos"]
+        if not (0<=x<8 and 0<=y<8):
+            continue
         if(game_pieces[i]["rep"][0]!="K"):
             flag,cap=check_move(move,game_pieces[i],game_board,True,False)
         else:
-            flag=check_penultimate(move,game_board,color)
+            flag=check_penultimate(move,game_board,color,piece_pos)
         if(flag):
             return False 
-    return True 
+    return True  
 
 def check_target(choice,targets,move,game_board,piece): #checks if move is in boundary+move is valid if capture is possible then returns capture piece too otherwise none
     a,b=move
@@ -84,6 +108,8 @@ def check_pawn(move, piece, game_board,f=False,recursion=True):
     if(piece["rep"][1]=="W"):
         if(game_board[y+1][x]==0):
             targets.add((0,1))
+            if y == 1 and game_board[y+2][x] == 0:
+                targets.add((0, 2))
         if((0<=y+1<8 and 0<=x-1<8 and game_board[y+1][x-1]!=0 and game_board[y+1][x-1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y+1<8 and 0<=x-1<8 and y+1==b and x-1==a)):
             targets.add((-1,1))
         if((0<=y+1<8 and 0<=x+1<8 and game_board[y+1][x+1]!=0 and game_board[y+1][x+1]["rep"][1]!=piece["rep"][1])or (f and 0<=y+1<8 and 0<=x+1<8 and y+1==b and x+1==a)):
@@ -91,6 +117,8 @@ def check_pawn(move, piece, game_board,f=False,recursion=True):
     else:
         if(game_board[y-1][x]==0):
             targets.add((0,-1))
+            if y == 6 and game_board[y-2][x] == 0:
+                targets.add((0, -2))
         if((0<=y-1<8 and 0<=x-1<8 and game_board[y-1][x-1]!=0 and game_board[y-1][x-1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y-1<8 and 0<=x-1<8 and y-1==b and x-1==a)):
             targets.add((-1,-1))
         if((0<=y-1<8 and 0<=x+1<8 and game_board[y-1][x+1]!=0 and game_board[y-1][x+1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y-1<8 and 0<=x+1<8 and y-1==b and x+1==a)):
@@ -278,9 +306,9 @@ def check_king(move, piece, game_board,recursion):
     choice=(a-x,b-y)
     targets={(0,1),(1,1),(1,0),(1,-1),(0,-1),(-1,-1),(-1,0),(-1,1)}
     flag1,capiece=check_target(choice,targets,move,game_board,piece)
-    if(recursion):
-        flag2=check_place(chess_ingame.game_piece,move,game_board,piece["rep"][1])
-        if(flag1 and flag2):
+    if(recursion and flag1):
+        flag2=pawn_check_king(move,piece,game_board)
+        if(flag2):
             return True,capiece 
         else:
             return False,None
@@ -303,3 +331,16 @@ def check_move(move, piece, game_board,pawn_check=False,recursion=True): #recurs
     elif(piece["rep"][0]=="K"):
         return check_king(move,piece,game_board,recursion)
 
+def make_move(move, piece, game_board):
+    flag,cap=check_move(move,piece,game_board)
+    if(flag):
+        x,y=piece["pos"]
+        a,b=move
+        game_board[y][x]=0
+        piece["pos"]=move
+        game_board[b][a]=piece
+        if(cap!=None):
+            cap["pos"]=(-1,-1)
+        return True,cap
+    else:
+        return False,None 
