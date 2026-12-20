@@ -9,17 +9,20 @@ def pawn_check_king(move,piece,game_board):
     col=piece["rep"][1]
     if(piece["rep"][0]=="K"):
         king_pos=move
+        king_og=(x,y) #so that king's original position can be passed not any pawn-position.
     elif(col=="W"):
         king_pos=chess_ingame.KW["pos"]
+        king_og=king_pos
     else:
         king_pos=chess_ingame.KB["pos"] #will be move to check_place
+        king_og=king_pos
     piece["pos"]=move
     game_board[y][x]=0 #temporarily move the piece to intended place
     atb_a=game_board[b][a]
     game_board[b][a]=piece
     if(atb_a!=0):
         atb_a["pos"]=(-1,-1) #temporarily remove the piece to check for king's safety
-    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,piece["pos"])
+    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og)
     piece["pos"]=(x,y)
     game_board[y][x]=piece
     game_board[b][a]=atb_a #restore original positions
