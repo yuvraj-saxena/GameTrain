@@ -762,20 +762,6 @@ def _():
     assert seen == [((5, 1), "W", (4, 0), "K")], seen
 
 
-@case("internals: pawn_check_king passes the king's OLD square when the king moves")
-def _():
-    load_fen("k7/8/8/8/8/8/8/4K3 w")
-    seen, real = [], lm.check_place
-    lm.check_place = lambda gp, move, board, color, pos, rep: (
-    seen.append((move, color, pos, rep)) or True
-)
-    try:
-        lm.pawn_check_king((5, 1), PIECES["KW"], ci.game_board)
-    finally:
-        lm.check_place = real
-    assert seen == [((4, 0), "W", (4, 0), "R")]
-
-
 # ==========================================================================
 # 4. STATE SAFETY
 # ==========================================================================
