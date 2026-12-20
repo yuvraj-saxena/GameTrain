@@ -16,18 +16,21 @@ def pawn_check_king(move,piece,game_board):
     else:
         king_pos=chess_ingame.KB["pos"] #will be move to check_place
         king_og=king_pos
+
     piece["pos"]=move
     game_board[y][x]=0 #temporarily move the piece to intended place
     atb_a=game_board[b][a]
     game_board[b][a]=piece
     if(atb_a!=0):
         atb_a["pos"]=(-1,-1) #temporarily remove the piece to check for king's safety
-    flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og,piece["rep"][0])
-    piece["pos"]=(x,y)
-    game_board[y][x]=piece
-    game_board[b][a]=atb_a #restore original positions
-    if(atb_a!=0):
-        atb_a["pos"]=(a,b)
+    try: 
+        flag=check_place(chess_ingame.game_piece,king_pos,game_board,col,king_og,piece["rep"][0])
+    finally: #finally block required to restore original state if check_place raises exception.
+        piece["pos"]=(x,y)
+        game_board[y][x]=piece
+        game_board[b][a]=atb_a #restore original positions
+        if(atb_a!=0):
+            atb_a["pos"]=(a,b)
     return flag 
 
 def check_penultimate(move,game_board,color,piece_pos): #checks any threat in 5x5 sq vicinity of king's move
@@ -253,36 +256,36 @@ def check_queen(move, piece, game_board,recursion):
         targets.add((-i,0))
 
     # Up-right
-        for i in range(1, min(8-x, 8-y)):
-            if game_board[y+i][x+i] != 0:
-                if game_board[y+i][x+i]["rep"][1] != piece["rep"][1]:
-                    targets.add((i, i))
-                break
-            targets.add((i, i))
+    for i in range(1, min(8-x, 8-y)):
+        if game_board[y+i][x+i] != 0:
+            if game_board[y+i][x+i]["rep"][1] != piece["rep"][1]:
+                targets.add((i, i))
+            break
+        targets.add((i, i))
     
         # Up-left
-        for i in range(1, min(x+1, 8-y)):
-            if game_board[y+i][x-i] != 0:
-                if game_board[y+i][x-i]["rep"][1] != piece["rep"][1]:
-                    targets.add((-i, i))
-                break
-            targets.add((-i, i))
+    for i in range(1, min(x+1, 8-y)):
+        if game_board[y+i][x-i] != 0:
+            if game_board[y+i][x-i]["rep"][1] != piece["rep"][1]:
+                targets.add((-i, i))
+            break
+        targets.add((-i, i))
     
         # Down-right
-        for i in range(1, min(8-x, y+1)):
-            if game_board[y-i][x+i] != 0:
-                if game_board[y-i][x+i]["rep"][1] != piece["rep"][1]:
-                    targets.add((i, -i))
-                break
-            targets.add((i, -i))
+    for i in range(1, min(8-x, y+1)):
+        if game_board[y-i][x+i] != 0:
+            if game_board[y-i][x+i]["rep"][1] != piece["rep"][1]:
+                targets.add((i, -i))
+            break
+        targets.add((i, -i))
     
         # Down-left
-        for i in range(1, min(x+1, y+1)):
-            if game_board[y-i][x-i] != 0:
-                if game_board[y-i][x-i]["rep"][1] != piece["rep"][1]:
-                    targets.add((-i, -i))
-                break
-            targets.add((-i, -i))
+    for i in range(1, min(x+1, y+1)):
+        if game_board[y-i][x-i] != 0:
+            if game_board[y-i][x-i]["rep"][1] != piece["rep"][1]:
+                targets.add((-i, -i))
+            break
+        targets.add((-i, -i))
 
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
