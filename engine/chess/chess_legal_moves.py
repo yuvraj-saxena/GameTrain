@@ -323,8 +323,31 @@ def check_move(move, piece, game_board,pawn_check=False,recursion=True): #recurs
     elif(piece["rep"][0]=="K"):
         return check_king(move,piece,game_board,recursion)
 
+def make_promotion(piece,choice_letter):
+    p=piece["rep"]
+    if(choice_letter.upper() not in {"Q","N","B","R"}):
+        return False
+    if(choice_letter.upper()=="Q"):
+        piece["rep"]="Q"+piece["rep"][1:]+"1"
+    else:
+        num=1
+        pro=choice_letter.upper()+piece["rep"][1]
+        used={p["rep"] for p in chess_ingame.game_piece}
+        if(pro+str(num) in used):
+            flag=True
+        else:
+            flag=False
+        while(flag):
+            num+=1
+            if(pro+str(num) not in used):
+                flag=False
+        piece["rep"]=pro+str(num)
+
+
+
 def make_move(move, piece, game_board):
     flag,cap=check_move(move,piece,game_board)
+    chess_ingame.Turn=abs(1-chess_ingame.Turn)
     if(flag):
         x,y=piece["pos"]
         a,b=move
@@ -333,6 +356,13 @@ def make_move(move, piece, game_board):
         game_board[b][a]=piece
         if(cap!=None):
             cap["pos"]=(-1,-1)
+        if(piece["rep"][0]=="P"):
+            if(piece["rep"][1]=="W" and piece["pos"][1]==0):
+                choice_piece=None #NOTE: We get this from frontend currently just a placeholder
+                make_promotion(piece,choice_piece)
+            elif(piece["rep"][1]=="B" and piece["pos"][1]==7):
+                choice_piece=None #NOTE: We get this from frontend currently just a placeholder
+                make_promotion(piece,choice_piece)
         return True,cap
     else:
         return False,None 
