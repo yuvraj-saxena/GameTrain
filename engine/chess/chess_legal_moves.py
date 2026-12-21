@@ -74,7 +74,6 @@ def check_place(game_pieces,move,game_board,color,piece_pos,rep): #check's if a 
         else:
             flag=False
             if(rep=="K"):
-                print("penultimate called, mover =", rep, "dest =", move)
                 flag=check_penultimate(move,game_board,color,piece_pos)
         if(flag):
             return False 
