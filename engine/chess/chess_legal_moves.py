@@ -94,18 +94,20 @@ def check_target(choice,targets,move,game_board,piece): #checks if move is in bo
 #+++++++++Check for all pawn's legal moves+++++++++
 
 
-def check_knight(move, piece, game_board,recursion):
+def check_knight(move, piece, game_board,recursion,ret_tar):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
     targets={(1,2),(-1,2),(2,1),(2,-1),(-1,-2),(1,-2),(-2,1),(-2,-1)}
+    if(ret_tar):
+        return targets
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
     else:
         return flag,cap    
 
-def check_pawn(move, piece, game_board,f=False,recursion=True):
+def check_pawn(move, piece, game_board,f=False,recursion=True,ret_tar=False):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
@@ -128,13 +130,15 @@ def check_pawn(move, piece, game_board,f=False,recursion=True):
             targets.add((-1,-1))
         if((0<=y-1<8 and 0<=x+1<8 and game_board[y-1][x+1]!=0 and game_board[y-1][x+1]["rep"][1]!=piece["rep"][1]) or (f and 0<=y-1<8 and 0<=x+1<8 and y-1==b and x+1==a)):
             targets.add((1,-1))
+    if(ret_tar):
+        return targets
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
     else:
         return flag,cap
     
-def check_rook(move, piece, game_board,recursion):
+def check_rook(move, piece, game_board,recursion,ret_tar):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
@@ -167,13 +171,15 @@ def check_rook(move, piece, game_board,recursion):
             targets.add((-i,0))
             break
         targets.add((-i,0))
+    if(ret_tar):
+        return targets
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
     else:
         return flag,cap
 
-def check_bishop(move, piece, game_board,recursion):
+def check_bishop(move, piece, game_board,recursion,ret_tar):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
@@ -211,7 +217,9 @@ def check_bishop(move, piece, game_board,recursion):
                 targets.add((-i, -i))
             break
         targets.add((-i, -i))
-
+    if(ret_tar):
+        return targets
+    
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
@@ -219,7 +227,7 @@ def check_bishop(move, piece, game_board,recursion):
         return flag,cap
     
 
-def check_queen(move, piece, game_board,recursion):
+def check_queen(move, piece, game_board,recursion,ret_tar):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
@@ -286,17 +294,22 @@ def check_queen(move, piece, game_board,recursion):
             break
         targets.add((-i, -i))
 
+    if(ret_tar):
+        return targets
+
     flag,cap=check_target(choice,targets,move,game_board,piece)
     if(recursion):
         return (flag and pawn_check_king(move,piece,game_board)),cap
     else:
         return flag,cap
 
-def check_king(move, piece, game_board,recursion):
+def check_king(move, piece, game_board,recursion,ret_tar):
     x,y=piece["pos"]
     a,b=move
     choice=(a-x,b-y)
     targets={(0,1),(1,1),(1,0),(1,-1),(0,-1),(-1,-1),(-1,0),(-1,1)}
+    if(ret_tar):
+        return targets
     flag1,capiece=check_target(choice,targets,move,game_board,piece)
     if(recursion and flag1):
         flag2=pawn_check_king(move,piece,game_board)
@@ -309,19 +322,19 @@ def check_king(move, piece, game_board,recursion):
 
 #++Checks all pawn's using pawn-wise function checks++
 
-def check_move(move, piece, game_board,pawn_check=False,recursion=True): #recursion parameter added to aviod infinite recursion during pawn_check
+def check_move(move, piece, game_board,pawn_check=False,recursion=True,ret_tar=False): #recursion parameter added to aviod infinite recursion during pawn_check
     if(piece["rep"][0]=="N"):
-        return check_knight(move,piece,game_board,recursion)
+        return check_knight(move,piece,game_board,recursion,ret_tar)
     elif(piece["rep"][0]=="P"):
-        return check_pawn(move,piece,game_board,pawn_check,recursion) #Pawn-check helps in checking threat for king diagonally.
+        return check_pawn(move,piece,game_board,pawn_check,recursion,ret_tar) #Pawn-check helps in checking threat for king diagonally.
     elif(piece["rep"][0]=="R"):
-        return check_rook(move,piece,game_board,recursion)
+        return check_rook(move,piece,game_board,recursion,ret_tar)
     elif(piece["rep"][0]=="B"):
-        return check_bishop(move,piece,game_board,recursion)
+        return check_bishop(move,piece,game_board,recursion,ret_tar)
     elif(piece["rep"][0]=="Q"):
-        return check_queen(move,piece,game_board,recursion)
+        return check_queen(move,piece,game_board,recursion,ret_tar)
     elif(piece["rep"][0]=="K"):
-        return check_king(move,piece,game_board,recursion)
+        return check_king(move,piece,game_board,recursion,ret_tar)
 
 def make_promotion(piece,choice_letter):
     if((choice_letter==None)or(choice_letter.upper() not in {"Q","N","B","R"})):
@@ -340,24 +353,105 @@ def make_promotion(piece,choice_letter):
     piece["rep"]=pro+str(num)
     return True
 
+def is_in_check(piece):
+    move=piece["pos"]
+    if(piece["rep"][1]=="W"):
+        l=16
+        u=32
+    else:
+        l=0
+        u=16
+    for i in range(l,u):
+        x,y=chess_ingame.game_piece[i]["pos"]
+        if not (0<=x<8 and 0<=y<8):
+            continue
+        flag,cap=check_move(move,chess_ingame.game_piece[i],chess_ingame.game_board,True,False)
+        if(flag):
+            return True
+    return False 
 
+def check_legal_moves(piece):
+    legal_moves = set()
+    if piece["rep"][1] == "W":
+        l = 0
+        u = 16
+    else:
+        l = 16
+        u = 32
+    i = l
+    while i < u and not legal_moves:
+        mover = chess_ingame.game_piece[i]
+        x, y = mover["pos"]
+        if not (0 <= x < 8 and 0 <= y < 8):
+            i += 1
+            continue
+        # Get possible movement offsets
+        targets = check_move(
+            (x, y),
+            mover,
+            chess_ingame.game_board,
+            False,
+            False,
+            True
+        )
+        for dx, dy in targets:
+            a, b = x + dx, y + dy
+            if not (0 <= a < 8 and 0 <= b < 8):
+                continue
+            # Never count capturing the opposing king as a legal move
+            target = chess_ingame.game_board[b][a]
+            if target != 0 and target["rep"][0] == "K":
+                continue
+            # Validate the actual candidate move
+            flag, cap = check_move(
+                (a, b),
+                mover,
+                chess_ingame.game_board,
+                False,
+                True,
+                False
+            )
+            if flag:
+                legal_moves.add(((x, y), (a, b)))
+                break
+        i += 1
+    return bool(legal_moves)
+
+def get_game_status(king_piece):
+    check = is_in_check(king_piece)
+    moves = check_legal_moves(king_piece)
+    if not moves:
+        if check:
+            return "checkmate"
+        return "stalemate"
+    if check:
+        return "check"
+    return "ongoing"
+
+def get_current_game_status():
+    king_piece = chess_ingame.KW if chess_ingame.Turn == 0 else chess_ingame.KB
+    return get_game_status(king_piece)    
 
 def make_move(move, piece, game_board):
-    flag,cap=check_move(move,piece,game_board)
-    if(flag):
-        if(piece["rep"][0]=="P"):
-            if((piece["rep"][1]=="W" and move[1]==7)or(piece["rep"][1]=="B" and move[1]==0)):
-                choice_piece="Q" #NOTE: We get this from frontend currently just a placeholder
-                if(not make_promotion(piece,choice_piece)):
-                    return False,None
-        x,y=piece["pos"]
-        a,b=move
-        game_board[y][x]=0
-        piece["pos"]=move
-        game_board[b][a]=piece
-        if(cap!=None):
-            cap["pos"]=(-1,-1) 
-        chess_ingame.Turn=abs(1-chess_ingame.Turn)
-        return True,cap
+    turn_check=0 if piece["rep"][1]=="W" else 1
+    if(turn_check==chess_ingame.Turn):
+        flag,cap=check_move(move,piece,game_board)
+        if(flag):
+            if(piece["rep"][0]=="P"):
+                if((piece["rep"][1]=="W" and move[1]==7)or(piece["rep"][1]=="B" and move[1]==0)):
+                    choice_piece="Q" #NOTE: We get this from frontend currently just a placeholder
+                    if(not make_promotion(piece,choice_piece)):
+                        return False,None
+            x,y=piece["pos"]
+            a,b=move
+            game_board[y][x]=0
+            piece["pos"]=move
+            game_board[b][a]=piece
+            if(cap!=None):
+                cap["pos"]=(-1,-1) 
+            chess_ingame.Turn=abs(1-chess_ingame.Turn)
+            return True,cap
+        else:
+            return False,None 
     else:
-        return False,None 
+        return False,None

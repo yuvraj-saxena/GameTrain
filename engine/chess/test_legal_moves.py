@@ -108,6 +108,9 @@ def in_bounds(pos):
 
 
 def clear():
+    # promotion renames pieces: undo that between tests (Turn is handled by load_fen / main)
+    for rep, p in PIECES.items():
+        p["rep"] = rep
     for row in ci.game_board:
         for x in range(8):
             row[x] = 0
@@ -140,16 +143,22 @@ def rep_at(square):
     return c["rep"]
 
 
-def play(frm, to):
-    """Play a move through make_move using whichever piece stands on `frm`."""
+def play(frm, to, respect_turn=False):
+    """Play a move through make_move using whichever piece stands on `frm`.
+
+    By default Turn is set to the mover's colour first, so mechanics tests don't
+    have to alternate sides. Pass respect_turn=True to test Turn handling itself."""
     x, y = parse_sq(frm)
     piece = ci.game_board[y][x]
     assert piece != 0, f"nothing on {frm}"
+    if not respect_turn:
+        ci.Turn = 0 if piece["rep"][1] == "W" else 1
     return lm.make_move(parse_sq(to), piece, ci.game_board)
 
 
 def positions():
-    return {p["rep"]: tuple(p["pos"]) for p in ci.game_piece}
+    # keyed by the ORIGINAL rep so restore() still works after a promotion renames a piece
+    return {rep: tuple(p["pos"]) for rep, p in PIECES.items()}
 
 
 def full_state():
@@ -188,7 +197,9 @@ def load_fen(fen):
                 raise FenError(f"engine has no spare piece for {ch!r} in {fen}")
             put(pools[key].pop(0), (x, y))
             x += 1
-    return parts[1] if len(parts) > 1 else "w"
+    side = parts[1] if len(parts) > 1 else "w"
+    ci.Turn = 0 if side == "w" else 1   # make_move enforces Turn, so mirror the FEN
+    return side
 
 
 def placement_fen():
@@ -238,7 +249,7 @@ def invariant_problems():
 
 def pseudo_targets(rep):
     """Squares reachable by one piece ignoring king safety (recursion=False)."""
-    piece = PIECES[rep]
+    piece = PIECES[rep] if isinstance(rep, str) else rep
     out = set()
     for a in range(8):
         for b in range(8):
@@ -315,6 +326,14 @@ def oracle_moves(board):
             (chess.square_file(m.to_square), chess.square_rank(m.to_square)),
         ))
     return out, special
+
+
+def oracle_status(board):
+    if board.is_checkmate():
+        return "checkmate"
+    if board.is_stalemate():
+        return "stalemate"
+    return "check" if board.is_check() else "ongoing"
 
 
 def playable_moves(board):
@@ -406,12 +425,13 @@ def walk(board, depth, stats, problems, limit=8):
     if not ok:
         return  # don't descend through a broken node
     for move in playable_moves(board):
-        snap = positions()
+        snap, turn = positions(), ci.Turn
         if apply_move_both(board, move, problems):
             board.push(move)
             walk(board, depth - 1, stats, problems, limit)
             board.pop()
         restore(snap)
+        ci.Turn = turn
         if len(problems) >= limit:
             return
 
@@ -738,28 +758,24 @@ def _():
 def _():
     load_fen("k7/8/8/8/8/R7/8/4K3 w")
     seen, real = [], lm.check_place
-    lm.check_place = lambda gp, move, board, color, pos, rep: (
-        seen.append((move, color, pos, rep)) or True
-    )
+    lm.check_place = lambda gp, move, board, color, pos, *rest: (seen.append((move, color, pos)) or True)
     try:
         assert lm.pawn_check_king((0, 3), PIECES["RW1"], ci.game_board) is True
     finally:
         lm.check_place = real
-    assert seen == [((4, 0), "W", (4, 0), "R")], seen
+    assert seen == [((4, 0), "W", (4, 0))], seen
 
 
 @case("internals: pawn_check_king passes the king's OLD square when the king moves")
 def _():
     load_fen("k7/8/8/8/8/8/8/4K3 w")
     seen, real = [], lm.check_place
-    lm.check_place = lambda gp, move, board, color, pos, rep: (
-        seen.append((move, color, pos, rep)) or True
-    )
+    lm.check_place = lambda gp, move, board, color, pos, *rest: (seen.append((move, color, pos)) or True)
     try:
         lm.pawn_check_king((5, 1), PIECES["KW"], ci.game_board)
     finally:
         lm.check_place = real
-    assert seen == [((5, 1), "W", (4, 0), "K")], seen
+    assert seen == [((5, 1), "W", (4, 0))], seen
 
 
 # ==========================================================================
@@ -927,6 +943,7 @@ def _():
     need_oracle()
     depth = ARGS.depth
     restore(INITIAL)
+    ci.Turn = 0
     board = chess.Board()
     stats, problems = {"nodes": 0, "leaves": 0}, []
     walk(board, depth, stats, problems)
@@ -954,6 +971,7 @@ def _():
     problems, plies_done = [], 0
     for g in range(ARGS.games):
         restore(INITIAL)
+        ci.Turn = 0
         board = chess.Board()
         for ply in range(ARGS.plies):
             if len(problems) >= 8:
@@ -1018,20 +1036,211 @@ def _():
     assert mv("e5d6") <= got, "en passant not offered right after d7-d5"
 
 
-@case("gap: pawn on the last rank doesn't crash validation (promotion)", "gap")
+# ==========================================================================
+# 8. GAME STATUS, TURN, PROMOTION
+# ==========================================================================
+
+def king_of(color):
+    return PIECES["KW" if color == "W" else "KB"]
+
+
+@case("status: is_in_check — rook, knight, pawn, bishop attackers")
 def _():
-    load_fen("k6P/8/8/8/8/8/8/K7 w")
-    lm.check_move((7, 6), PIECES["PW1"], ci.game_board)
-    load_fen("k7/8/8/8/8/8/8/K6p b")  # black pawn on rank 1
-    lm.check_move((7, 1), PIECES["PB1"], ci.game_board)
+    for fen, expected in [
+        ("k7/8/8/8/8/8/8/K6r w", True),       # rook along the rank
+        ("k7/8/8/8/8/8/1r6/K7 w", False),     # rook attacks b-file / rank 2 only
+        ("k7/8/8/8/8/8/8/K1R4r w", False),    # own rook blocks
+        ("k7/8/8/8/8/1n6/8/K7 w", True),      # knight
+        ("k7/8/8/8/8/8/1p6/K7 w", True),      # black pawn attacks a1
+        ("k7/8/8/8/3b4/8/8/K7 w", True),      # bishop on the long diagonal
+        ("k7/8/8/8/8/8/P7/K7 w", False),      # friendly pawn is not an attacker
+    ]:
+        load_fen(fen)
+        got = lm.is_in_check(king_of("W"))
+        assert got is expected, f"{fen}: is_in_check={got}, expected {expected}"
+    load_fen("k6R/8/8/8/8/8/8/K7 b")
+    assert lm.is_in_check(king_of("B")) is True, "black king attacked by Rh8"
 
 
-@case("gap: promotion is possible (pawn reaching last rank becomes a piece)", "gap")
+@case("status: is_in_check / get_game_status never modify the board")
+def _():
+    for fen in ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w",
+                "k7/8/8/8/8/8/8/K6r w", "7k/5Q2/6K1/8/8/8/8/8 b"]:
+        side = load_fen(fen)
+        before = full_state()
+        lm.is_in_check(king_of("W"))
+        lm.get_game_status(king_of("W" if side == "w" else "B"))
+        assert full_state() == before, f"state changed in {fen}"
+
+
+@case("status: ongoing / check / checkmate / stalemate on known positions")
+def _():
+    cases = [
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w", "W", "ongoing"),
+        ("k7/8/8/8/8/8/8/K6r w", "W", "check"),
+        ("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w", "W", "checkmate"),
+        ("7k/5Q2/6K1/8/8/8/8/8 b", "B", "stalemate"),
+        ("k7/8/8/8/8/8/8/K6r w", "W", "check"),
+        ("6k1/5ppp/8/8/8/8/8/R5K1 b", "B", "ongoing"),
+        ("R5k1/5ppp/8/8/8/8/8/6K1 b", "B", "checkmate"),  # back-rank mate
+    ]
+    for fen, color, want in cases:
+        load_fen(fen)
+        got = lm.get_game_status(king_of(color))
+        assert got == want, f"{fen}: got {got!r}, expected {want!r}"
+
+
+@case("status: get_current_game_status follows Turn")
+def _():
+    load_fen("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w")
+    ci.Turn = 0
+    assert lm.get_current_game_status() == "checkmate"
+    ci.Turn = 1
+    assert lm.get_current_game_status() == "ongoing", "black is not in check there"
+
+
+@case("turn: a move by the side NOT to move is refused, and changes nothing")
+def _():
+    restore(INITIAL)
+    before = full_state()
+    assert play("e7", "e5", respect_turn=True) == (False, None), "black moved on white's turn"
+    assert ci.Turn == 0 and full_state() == before
+    assert play("e2", "e4", respect_turn=True)[0] is True
+    assert play("d2", "d4", respect_turn=True) == (False, None), "white moved twice in a row"
+    assert ci.Turn == 1
+
+
+@case("turn: white can move first and sides alternate through a short game")
+def _():
+    restore(INITIAL)
+    for frm, to in [("e2", "e4"), ("e7", "e5"), ("g1", "f3"), ("b8", "c6")]:
+        assert play(frm, to, respect_turn=True)[0] is True, f"{frm}{to} rejected"
+
+
+@case("status: make_move flips Turn on success only")
+def _():
+    restore(INITIAL)
+    assert ci.Turn == 0
+    assert play("e2", "e5", respect_turn=True) == (False, None)
+    assert ci.Turn == 0, "Turn changed after an illegal move"
+    assert play("e2", "e4", respect_turn=True)[0] is True
+    assert ci.Turn == 1
+    assert play("e7", "e5", respect_turn=True)[0] is True
+    assert ci.Turn == 0
+
+
+@case("status: mate/stalemate/check detection matches python-chess (corpus)", "oracle")
+def _():
+    need_oracle()
+    problems = []
+    for fen in CORPUS:
+        for turn in (True, False):
+            board = chess.Board(fen)
+            board.turn = turn
+            board.ep_square = None
+            board.castling_rights = 0
+            if board.was_into_check():
+                continue
+            try:
+                load_fen(board.board_fen() + " w")
+            except FenError as exc:
+                problems.append(str(exc))
+                continue
+            want = oracle_status(board)
+            got = lm.get_game_status(king_of("W" if turn else "B"))
+            if got != want:
+                problems.append(f"FEN {board.fen()}: engine says {got}, python-chess says {want}")
+    report(problems, "game status disagrees with python-chess")
+
+
+@case("status: status matches python-chess along random playouts", "oracle")
+def _():
+    need_oracle()
+    rng = random.Random(ARGS.seed + 1)
+    problems = []
+    for g in range(max(10, ARGS.games // 2)):
+        restore(INITIAL)
+        ci.Turn = 0
+        board = chess.Board()
+        for ply in range(ARGS.plies):
+            if len(problems) >= 8:
+                break
+            want = oracle_status(board)
+            got = lm.get_game_status(king_of("W" if board.turn else "B"))
+            if got != want:
+                problems.append(f"FEN {board.fen()}: engine {got}, python-chess {want}\n"
+                                f"      line: {' '.join(m.uci() for m in board.move_stack)}")
+                break
+            moves = playable_moves(board)
+            if not moves:
+                break
+            move = rng.choice(moves)
+            if not apply_move_both(board, move, problems):
+                break
+            board.push(move)
+    report(problems, "random-playout status")
+
+
+@case("promotion: pawn reaching the last rank becomes a queen with a unique rep")
+def _():
+    load_fen("7k/PP6/8/8/8/8/8/K7 w")
+    assert play("a7", "a8")[0] is True
+    q1 = ci.game_board[7][0]
+    assert q1["rep"][0] == "Q" and q1["rep"][1] == "W", q1["rep"]
+    assert play("b7", "b8")[0] is True
+    q2 = ci.game_board[7][1]
+    reps = [p["rep"] for p in ci.game_piece]
+    assert len(set(reps)) == 32, f"duplicate reps after promotion: {sorted(reps)}"
+    assert q1["rep"] != q2["rep"]
+    assert not invariant_problems()
+
+
+@case("promotion: promoted piece moves like a queen and its attacks count")
 def _():
     load_fen("k7/7P/8/8/8/8/8/K7 w")
-    ok, _ = lm.make_move((7, 7), PIECES["PW1"], ci.game_board)
-    assert ok
-    assert PIECES["PW1"]["rep"][0] != "P", "pawn is still a pawn on the 8th rank"
+    assert play("h7", "h8")[0] is True
+    q = ci.game_board[7][7]
+    t = pseudo_targets(q)
+    assert parse_sq("h1") in t and parse_sq("b8") in t and parse_sq("d4") in t, fmt_sqs(t)
+    assert lm.is_in_check(king_of("B")) is True, "new queen on h8 checks the king on a8"
+
+
+@case("promotion: capturing promotion (b7xa8) and black promotion")
+def _():
+    load_fen("r6k/1P6/8/8/8/8/8/K7 w")
+    victim = ci.game_board[7][0]
+    ok, cap = play("b7", "a8")
+    assert ok and cap is victim and tuple(victim["pos"]) == (-1, -1)
+    assert ci.game_board[7][0]["rep"][0] == "Q"
+    load_fen("k7/8/8/8/8/8/p7/7K b")
+    assert play("a2", "a1")[0] is True
+    p = ci.game_board[0][0]
+    assert p["rep"][0] == "Q" and p["rep"][1] == "B", p["rep"]
+
+
+@case("promotion: make_promotion rejects bad letters and numbers pieces correctly")
+def _():
+    load_fen("7k/P7/8/8/8/8/8/K7 w")
+    pawn = ci.game_board[6][0]
+    before = pawn["rep"]
+    for bad in [None, "K", "x", "", "P"]:
+        try:
+            ok = lm.make_promotion(pawn, bad)
+        except Exception as exc:  # noqa: BLE001
+            raise AssertionError(f"make_promotion({bad!r}) raised {type(exc).__name__}")
+        assert ok is False and pawn["rep"] == before, f"{bad!r} should be rejected untouched"
+    assert lm.make_promotion(pawn, "n") is True
+    assert pawn["rep"][0] == "N" and pawn["rep"][1] == "W"
+    assert len({p["rep"] for p in ci.game_piece}) == 32, "rep collided with an existing piece"
+
+
+@case("api: check_move(ret_tar=True) returns offsets without touching the board")
+def _():
+    load_fen("k7/8/8/3N4/8/8/8/7K w")
+    before = full_state()
+    t = lm.check_move((0, 0), PIECES["NW1"], ci.game_board, False, False, True)
+    assert isinstance(t, set) and len(t) == 8, t
+    assert full_state() == before
 
 
 # --------------------------------------------------------------------------
@@ -1064,6 +1273,7 @@ def main():
         if kind == "oracle" and ARGS.no_oracle:
             continue
         restore(INITIAL)
+        ci.Turn = 0
         try:
             fn()
             results["PASS"] += 1
