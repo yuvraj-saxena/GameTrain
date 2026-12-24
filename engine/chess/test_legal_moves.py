@@ -116,6 +116,7 @@ def clear():
             row[x] = 0
     for p in ci.game_piece:
         p["pos"] = (-1, -1)
+    lm.reset_state()   # en passant target + castling rights belong to the position being set up
 
 
 def put(rep, pos):
@@ -314,13 +315,12 @@ def assert_moves(fen, expected_text, why=""):
 # --------------------------------------------------------------------------
 
 def oracle_moves(board):
-    """(moves, n_special). Castling / en passant are excluded (engine gap);
-    promotions are collapsed to (from, to)."""
+    """(moves, n_special). Castling and en passant are included;
+    promotions are collapsed to (from, to). n_special counts castling + en passant moves."""
     out, special = set(), 0
     for m in board.legal_moves:
         if board.is_castling(m) or board.is_en_passant(m):
             special += 1
-            continue
         out.add((
             (chess.square_file(m.from_square), chess.square_rank(m.from_square)),
             (chess.square_file(m.to_square), chess.square_rank(m.to_square)),
@@ -339,8 +339,7 @@ def oracle_status(board):
 def playable_moves(board):
     return [
         m for m in board.legal_moves
-        if not board.is_castling(m) and not board.is_en_passant(m)
-        and m.promotion is None
+        if m.promotion is None   # the engine auto-queens; promotions are covered by the promotion tests
     ]
 
 
@@ -373,6 +372,8 @@ def apply_move_both(board, move, problems):
     fx, fy = chess.square_file(move.from_square), chess.square_rank(move.from_square)
     tx, ty = chess.square_file(move.to_square), chess.square_rank(move.to_square)
     expected_victim = board.piece_at(move.to_square)
+    if board.is_en_passant(move):
+        expected_victim = chess.Piece(chess.PAWN, not board.turn)
     piece = ci.game_board[fy][fx]
     line = " ".join(m.uci() for m in board.move_stack)
     if piece == 0:
@@ -425,13 +426,14 @@ def walk(board, depth, stats, problems, limit=8):
     if not ok:
         return  # don't descend through a broken node
     for move in playable_moves(board):
-        snap, turn = positions(), ci.Turn
+        snap, turn, st = positions(), ci.Turn, lm.get_state()
         if apply_move_both(board, move, problems):
             board.push(move)
             walk(board, depth - 1, stats, problems, limit)
             board.pop()
         restore(snap)
         ci.Turn = turn
+        lm.set_state(st)
         if len(problems) >= limit:
             return
 
@@ -923,7 +925,7 @@ def _():
             board = chess.Board(fen)
             board.turn = turn
             board.ep_square = None
-            board.castling_rights = 0
+            board.set_castling_fen("KQkq")   # python-chess drops every right the position cannot support
             if board.was_into_check():  # side NOT to move is in check: not a real position
                 continue
             try:
@@ -953,15 +955,38 @@ def _():
             f"perft({depth}) = {stats['leaves']}, expected {PERFT_START[depth]}"
 
 
-@case("oracle: tree walk from a tactical middlegame (kiwipete, no castling/e.p.)", "oracle")
+PERFT_KIWI = {1: 48, 2: 2039, 3: 97862}
+
+
+@case("oracle: tree walk from kiwipete (castling both sides, e.p., pins) + perft numbers", "oracle")
 def _():
     need_oracle()
-    fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w - - 0 1"
+    fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
     board = chess.Board(fen)
     load_fen(fen)
+    depth = min(ARGS.depth, 3)
     stats, problems = {"nodes": 0, "leaves": 0}, []
-    walk(board, min(ARGS.depth, 2), stats, problems)
+    walk(board, depth, stats, problems)
     report(problems, f"kiwipete walk ({stats['nodes']} nodes)")
+    assert stats["leaves"] == PERFT_KIWI[depth], \
+        f"kiwipete perft({depth}) = {stats['leaves']}, expected {PERFT_KIWI[depth]}"
+
+
+PERFT_POS3 = {1: 14, 2: 191, 3: 2812, 4: 43238}
+
+
+@case("oracle: tree walk from the en-passant-heavy 'position 3' + perft numbers", "oracle")
+def _():
+    need_oracle()
+    fen = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    board = chess.Board(fen)
+    load_fen(fen)
+    depth = min(ARGS.depth + 1, 4)
+    stats, problems = {"nodes": 0, "leaves": 0}, []
+    walk(board, depth, stats, problems)
+    report(problems, f"position-3 walk ({stats['nodes']} nodes)")
+    assert stats["leaves"] == PERFT_POS3[depth], \
+        f"position-3 perft({depth}) = {stats['leaves']}, expected {PERFT_POS3[depth]}"
 
 
 @case("oracle: random playouts — move sets and make_move agree every ply", "oracle")
@@ -1007,17 +1032,17 @@ def _():
 
 
 # ==========================================================================
-# 7. GAPS — features the engine doesn't have (informational)
+# 7. CASTLING and EN PASSANT (formerly the gap section)
 # ==========================================================================
 
-@case("gap: castling (king e1 -> g1 / c1 with rooks home)", "gap")
+@case("castling: king e1 -> g1 / c1 with rooks home is offered")
 def _():
     load_fen("4k3/8/8/8/8/8/8/R3K2R w")
     got = engine_moves("W")
     assert mv("e1g1") <= got and mv("e1c1") <= got, "castling moves not offered"
 
 
-@case("gap: castling is refused through / out of check", "gap")
+@case("castling: refused through an attacked square, still allowed on the other side")
 def _():
     # black rook f2 attacks f1, so O-O is illegal but O-O-O is fine
     load_fen("4k3/8/8/8/8/8/5r2/R3K2R w")
@@ -1026,7 +1051,7 @@ def _():
     assert mv("e1g1").isdisjoint(got), "castled through an attacked square"
 
 
-@case("gap: en passant capture", "gap")
+@case("en passant: offered right after the double step")
 def _():
     # Needs engine-side memory of the last double step; a bare FEN can't express it,
     # so play it for real: white pawn e5, black plays d7-d5, white e5xd6.
@@ -1034,6 +1059,193 @@ def _():
     assert lm.make_move((3, 4), PIECES["PB1"], ci.game_board)[0]
     got = engine_moves("W")
     assert mv("e5d6") <= got, "en passant not offered right after d7-d5"
+
+
+
+def castle_rights():
+    return dict(lm.get_state()[1])
+
+
+def can_move(frm, to):
+    return (parse_sq(frm), parse_sq(to)) in engine_moves("W" if ci.Turn == 0 else "B")
+
+
+@case("castling: black castles both sides")
+def _():
+    load_fen("r3k2r/8/8/8/8/8/8/4K3 b")
+    got = engine_moves("B")
+    assert mv("e8g8 e8c8") <= got, f"black castling not offered: {fmt(got)}"
+
+
+@case("castling: make_move also moves the rook (white and black, both wings)")
+def _():
+    for fen, king, dest, want in [
+        ("4k3/8/8/8/8/8/8/R3K2R w", "e1", "g1", "4k3/8/8/8/8/8/8/R4RK1"),
+        ("4k3/8/8/8/8/8/8/R3K2R w", "e1", "c1", "4k3/8/8/8/8/8/8/2KR3R"),
+        ("r3k2r/8/8/8/8/8/8/4K3 b", "e8", "g8", "r4rk1/8/8/8/8/8/8/4K3"),
+        ("r3k2r/8/8/8/8/8/8/4K3 b", "e8", "c8", "2kr3r/8/8/8/8/8/8/4K3"),
+    ]:
+        load_fen(fen)
+        ok, cap = play(king, dest)
+        assert ok is True and cap is None, f"{king}{dest} refused"
+        assert placement_fen() == want, f"{king}{dest}: got {placement_fen()}, want {want}"
+        assert not invariant_problems(), invariant_problems()
+
+
+@case("castling: refused out of check, into check, through check; allowed when only b1 is attacked")
+def _():
+    load_fen("4k3/4r3/8/8/8/8/8/R3K2R w")      # king in check
+    assert mv("e1g1 e1c1").isdisjoint(engine_moves("W")), "castled out of check"
+    load_fen("4k3/8/8/8/8/8/6r1/R3K2R w")      # g1 attacked
+    got = engine_moves("W")
+    assert mv("e1g1").isdisjoint(got) and mv("e1c1") <= got, "g1 attacked: O-O refused, O-O-O fine"
+    load_fen("1r2k3/8/8/8/8/8/8/R3K2R w")      # only b1 attacked: queen side still legal
+    assert mv("e1c1 e1g1") <= engine_moves("W"), "b1 attacked must not stop O-O-O"
+    load_fen("2r1k3/8/8/8/8/8/8/R3K2R w")      # c1 attacked
+    got = engine_moves("W")
+    assert mv("e1c1").isdisjoint(got) and mv("e1g1") <= got
+    load_fen("3rk3/8/8/8/8/8/8/R3K2R w")       # d1 attacked
+    assert mv("e1c1").isdisjoint(engine_moves("W"))
+
+
+@case("castling: refused when a piece stands between king and rook (incl. b1) or the rook is missing")
+def _():
+    for fen, banned in [("4k3/8/8/8/8/8/8/RN2K2R w", "e1c1"), ("4k3/8/8/8/8/8/8/R2QK2R w", "e1c1"),
+                        ("4k3/8/8/8/8/8/8/R3KB1R w", "e1g1"), ("4k3/8/8/8/8/8/8/R3K1NR w", "e1g1"),
+                        ("4k3/8/8/8/8/8/8/4K2R w", "e1c1"), ("4k3/8/8/8/8/8/8/R3K3 w", "e1g1")]:
+        load_fen(fen)
+        assert mv(banned).isdisjoint(engine_moves("W")), f"{banned} wrongly offered in {fen}"
+
+
+@case("castling: a rook is allowed to be attacked, and castling beside enemy pieces is fine")
+def _():
+    load_fen("4k3/8/8/8/8/b7/8/R3K2R w")       # bishop a3 attacks nothing on rank 1 except via f8-a3... only the rook line
+    assert mv("e1g1") <= engine_moves("W")
+    load_fen("r3k3/8/8/8/8/8/8/R3K2R w")       # black rook a8 attacks the a1 rook through a-file
+    assert mv("e1c1 e1g1") <= engine_moves("W"), "attacked rook must not prevent castling"
+
+
+@case("castling rights: lost after king moves (even if it walks back), per-wing after a rook moves")
+def _():
+    load_fen("4k3/8/8/8/8/8/8/R3K2R w")
+    assert play("e1", "e2")[0] and play("e2", "e1")[0]
+    assert castle_rights()["WK"] is False and castle_rights()["WQ"] is False
+    assert mv("e1g1 e1c1").isdisjoint(engine_moves("W"))
+    load_fen("4k3/8/8/8/8/8/8/R3K2R w")
+    assert play("h1", "h2")[0] and play("h2", "h1")[0]
+    got = engine_moves("W")
+    assert mv("e1g1").isdisjoint(got), "h1 rook moved: no O-O"
+    assert mv("e1c1") <= got, "a1 rook never moved: O-O-O must stay"
+
+
+@case("castling rights: a rook that is NOT on its corner never changes the rights")
+def _():
+    # the a-rook relocates to the h-file; the h1 rook never moved, so O-O must survive
+    load_fen("4k3/8/8/8/8/R7/8/4K2R w")
+    assert play("a3", "h3")[0] and play("h3", "h4")[0]
+    assert castle_rights()["WK"] is True and castle_rights()["WQ"] is False, castle_rights()
+    assert mv("e1g1") <= engine_moves("W"), "h1 rook never moved: O-O must stay legal"
+    # capturing a black rook that wandered to h7 must not touch black's h8 right
+    load_fen("4k2r/7r/8/8/8/8/8/R3K2R w")
+    assert play("h1", "h7")[0]
+    assert castle_rights()["BK"] is True, castle_rights()
+
+
+@case("castling rights: capturing a corner rook removes that wing's right for the victim")
+def _():
+    load_fen("r3k2r/8/8/8/8/8/8/R3K2R w")
+    assert play("h1", "h8")[0]                    # Rxh8
+    r = castle_rights()
+    assert (r["BK"], r["BQ"], r["WK"], r["WQ"]) == (False, True, False, True), r
+    load_fen("r3k2r/8/8/8/8/8/8/R3K2R b")
+    assert play("a8", "a1")[0]                    # ...Rxa1
+    r = castle_rights()
+    assert (r["WQ"], r["WK"], r["BQ"], r["BK"]) == (False, True, False, True), r
+
+
+@case("castling: only the king's own side can use a right (no stray castling for the opponent)")
+def _():
+    load_fen("r3k2r/8/8/8/8/8/8/R3K2R w")
+    got = engine_moves("W")
+    assert mv("e8g8 e8c8").isdisjoint(got), "white must not be offered black's castling"
+
+
+@case("en passant: only immediately after the double step; expires after any other move")
+def _():
+    load_fen("4k3/8/8/3pP3/8/8/8/4K3 w")           # e5 pawn, black pawn already on d5 (no double step played)
+    assert mv("e5d6").isdisjoint(engine_moves("W")), "no en passant without a double step"
+    load_fen("4k3/3p4/8/4P3/8/8/8/4K3 b")
+    assert play("d7", "d5")[0]
+    assert mv("e5d6") <= engine_moves("W")
+    assert play("e1", "e2")[0]                     # white declines
+    assert play("e8", "e7")[0]                     # black moves
+    assert mv("e5d6").isdisjoint(engine_moves("W")), "en passant must expire after one move"
+
+
+@case("en passant: capture removes the pawn on its real square and reports it as captured")
+def _():
+    load_fen("4k3/3p4/8/4P3/8/8/8/4K3 b")
+    assert play("d7", "d5")[0]
+    ok, cap = play("e5", "d6")
+    assert ok is True and cap is not None and cap["rep"][0] == "P" and cap["rep"][1] == "B", cap
+    assert placement_fen() == "4k3/8/3P4/8/8/8/8/4K3", placement_fen()
+    assert tuple(cap["pos"]) == (-1, -1) and not invariant_problems(), invariant_problems()
+
+
+@case("en passant: works for black (both directions) and on the board edge")
+def _():
+    load_fen("4k3/8/8/8/3pP3/8/8/4K3 w")
+    load_fen("4k3/8/8/8/3p4/8/4P3/4K3 w")
+    assert play("e2", "e4")[0]
+    assert mv("d4e3") <= engine_moves("B")
+    ok, cap = play("d4", "e3")
+    assert ok and cap["rep"][1] == "W" and placement_fen() == "4k3/8/8/8/8/4p3/8/4K3", placement_fen()
+    load_fen("4k3/p7/8/1P6/8/8/8/4K3 b")           # a-file edge
+    assert play("a7", "a5")[0]
+    assert mv("b5a6") <= engine_moves("W")
+
+
+@case("en passant: refused when it would expose the own king along the rank")
+def _():
+    # K a5, P c5 ... black plays d7-d5 ... r h5.  cxd6 e.p. removes BOTH pawns from rank 5 -> king exposed
+    load_fen("8/3p4/8/K1P4r/8/8/8/7k b")
+    assert play("d7", "d5")[0]
+    got = engine_moves("W")
+    assert mv("c5d6").isdisjoint(got), "pinned en passant accepted"
+    assert mv("c5c6") <= got, "the ordinary pawn push must still be legal"
+
+
+@case("en passant: legal when it captures the pawn that is giving check")
+def _():
+    load_fen("8/8/8/3k4/5p2/8/4P3/4K3 w")
+    assert play("e2", "e4")[0]                    # e4 pawn attacks d5 -> black is in check
+    assert lm.get_game_status(ci.KB) == "check"
+    got = engine_moves("B")
+    assert mv("f4e3") <= got, "capturing the checking pawn en passant must be allowed"
+    ok, cap = play("f4", "e3")
+    assert ok and lm.get_game_status(ci.KB) == "ongoing"
+
+
+@case("state: get_state / set_state round-trip, reset_state clears both pieces of state")
+def _():
+    load_fen("r3k2r/3p4/8/4P3/8/8/8/R3K2R b")
+    assert play("d7", "d5")[0]
+    snap = lm.get_state()
+    assert snap[0] == (3, 5)
+    assert play("e5", "d6")[0]
+    lm.set_state(snap)
+    assert lm.get_state() == snap
+    lm.reset_state()
+    assert getattr(ci, "EP_TARGET") is None and getattr(ci, "CASTLING") is None
+
+
+@case("state: validation (check_move) never changes ep target or castling rights")
+def _():
+    load_fen("r3k2r/3p4/8/4P3/8/8/8/R3K2R b")
+    assert play("d7", "d5")[0]
+    before = lm.get_state()
+    engine_moves("W"); engine_moves("B")
+    assert lm.get_state() == before
 
 
 # ==========================================================================
@@ -1138,7 +1350,7 @@ def _():
             board = chess.Board(fen)
             board.turn = turn
             board.ep_square = None
-            board.castling_rights = 0
+            board.set_castling_fen("KQkq")   # python-chess drops every right the position cannot support
             if board.was_into_check():
                 continue
             try:
