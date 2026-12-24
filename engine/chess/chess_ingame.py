@@ -142,4 +142,6 @@ game_board=[
     [RB1, NB1, BB1, QB, KB, BB2, NB2, RB2],
 ]
 Turn=0 #NOTE: 0=WHITE, 1=BLACK
+EP_TARGET=None   #en passant: square a pawn may capture onto right now (set by make_move)
+CASTLING=None    #castling rights dict; None = derive from the board (see chess_legal_moves._rights)
 game_piece=[RW1,NW1,BW1,RW2,NW2,BW2,QW,KW,PW1, PW2, PW3, PW4, PW5, PW6, PW7, PW8, RB1,NB1,BB1,RB2,NB2,BB2,QB,KB,PB1, PB2, PB3, PB4, PB5, PB6, PB7, PB8]
